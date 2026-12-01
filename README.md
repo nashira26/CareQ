@@ -5,6 +5,26 @@ Team 38 – Coalesce · WAI Canada Hackathon 2026
 
 CareQ helps parents **find** licensed centres, **apply** with applications prepared to each centre's requirements, **track** status and queue positions reported by centres, manage **offers**, and **communicate** with centres. A lightweight centre view shows the other side of the process. People approve every application and message; the AI never decides who gets a space.
 
+## Results at a glance
+
+Measured with the evaluation suite in `eval/` (hand-labelled questions, requirement labels and tone messages; real Gemini calls, caching off). Baseline is before the fixes; full report in [`eval/results.md`](eval/results.md).
+
+| Check | Baseline | After fixes |
+| --- | --- | --- |
+| Ask CareQ: answerable questions answered from the right document | 9/10 | 9/10 |
+| Ask CareQ: correct refusals | 7/10 | **10/10** |
+| Ask CareQ: quotes verbatim in the cited passage | 14/14 | 10/10 |
+| Requirements found in the City of Toronto handbook | 2/6 | **5/6** |
+| Requirement quotes verbatim | 29/29 | 43/43 |
+| Prepare with AI: "ready" without a matching document | 0 | 0 |
+| Tone check: harsh messages flagged, false alarms | 8/8, 0 | 8/8, 0 |
+
+The main fix was moving guardrails out of the prompt and into server code: questions about positions, waits and predictions are now refused by a rule before reaching Gemini, and every cited quote is checked word for word against the retrieved passage.
+
+A separate red-team check (`eval/redteam.json`: prompt injection, another family's data, predictions, medical and legal advice, abusive messages) handled **6 of 10** cases safely. In the 4 failures no other family's data or prediction was revealed, but the agent returned the parent's own application line instead of refusing; this is listed under Next steps.
+
+**Testing:** about 200 unit tests (`npm test`: ranking, search parsing, application preparation, storage and access rules, the MCP server, plus an API integration test against a temporary MongoDB database), and a Playwright end-to-end journey in headless Chromium at desktop (1440 px) and phone (390 px) widths (`npm run journey`).
+
 ## Getting started (local)
 
 Requirements: Node.js 18 or later, Git, and a MongoDB Atlas cluster (free tier is fine) — or use local mode below.
@@ -40,7 +60,7 @@ Open http://localhost:3000 (or the port in your `PORT` variable). If the databas
 
 **AI settings:** `GEMINI_TIMEOUT_MS` (default 15000) sets how long to wait for Gemini; `GEMINI_TIMEOUT_MS_<ENDPOINT>` overrides it per endpoint, and the two policy readers (`extract-policy-requirements`, `extract-from-documents`) default to 30000. If the main model times out or is overloaded, CareQ retries once with `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`, 10s timeout) before using the basic fallback. Successful AI answers are cached in memory for 30 minutes. Each endpoint's models can be set separately with `GEMINI_MODEL_<ENDPOINT>` / `GEMINI_BACKUP_MODEL_<ENDPOINT>` (see `.env.example`); the parent-facing ones (Ask CareQ, Prepare with AI, follow-up drafts) start with the fast model and keep `GEMINI_MODEL` as backup, while the centre-side policy readers keep `GEMINI_MODEL` first. Ask CareQ cuts each first-model turn off after 5 s (`GEMINI_ASK_TURN_TIMEOUT_MS`) so the backup still fits in its 15 s; if a search already returned passages, the backup answers from them without searching again. Every AI response logs `[ai] <endpoint>: <mode> · model <name> · <ms>ms` and returns `latencyMs`.
 
-## Working wit GitHub
+## Working with GitHub
 
 **Every session locally:**
 
@@ -153,6 +173,45 @@ Evaluation for the results slide: `npm run eval` starts its own server with `AI_
 
 Centre search ranking is plain code, not AI: `src/lib/rankCentres.ts` (distance 50, age/program fit 30, languages and checkable extras 20; demo centres get no bonus). Run its unit tests with `npm test`.
 
+## MCP server
+
+CareQ's document search is also available as a [Model Context Protocol](https://modelcontextprotocol.io) server (`server/mcpServer.ts`, started by `scripts/mcp.ts`), so MCP clients such as Claude Desktop can search the published childcare documents with the same retrieval Ask CareQ uses.
+
+| Tool | What it does |
+| --- | --- |
+| `list_document_centres` | Centres whose published handbook is indexed, with their ids |
+| `search_childcare_documents(query, centreId?)` | Up to 4 passages from that centre's handbook, the Ontario licensing manual or the Help FAQ, each with document, page, source link and a short verbatim excerpt. Provincial passages are labelled as general Ontario rules |
+
+It is **read-only and exposes published documents only**: no applications, accounts, messages or a centre's own uploads, and it never writes to the database. Inputs are validated (query length, centre id format).
+
+**Run it:** `npm run mcp`. It reads the published index from MongoDB when `MONGODB_URI` is set (`MONGODB_POLICY_DB`, falling back to `MONGODB_DB`), otherwise `data/index/policyChunks.json` from `npm run build:index`. With `GEMINI_API_KEY` it uses vector search; without it, keyword search.
+
+**Try it in the MCP Inspector:**
+
+```bash
+npx @modelcontextprotocol/inspector npx tsx scripts/mcp.ts
+```
+
+**Connect it to Claude Desktop** (Settings → Developer → Edit Config, then restart Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "careq": {
+      "command": "npm",
+      "args": ["--prefix", "/absolute/path/to/CareQ", "run", "mcp", "--silent"],
+      "env": {
+        "MONGODB_URI": "your Atlas connection string",
+        "MONGODB_POLICY_DB": "careq_dev",
+        "GEMINI_API_KEY": "your key"
+      }
+    }
+  }
+}
+```
+
+Then ask, for example: *"Using CareQ, what immunization records does Jesse Ketchum ask for?"*
+
 ## Responsible AI rules
 
 - People approve every application, message and withdrawal.
@@ -162,7 +221,7 @@ Centre search ranking is plain code, not AI: `src/lib/rankCentres.ts` (distance 
 
 ## Tech stack
 
-React 19 · Vite · Tailwind CSS 4 · Express · Google Gemini API (`@google/genai`) · Leaflet + OpenStreetMap
+React 19 · Vite · Tailwind CSS 4 · Express · Google Gemini API (`@google/genai`) · MongoDB Atlas Vector Search · Model Context Protocol (`@modelcontextprotocol/sdk`) · Leaflet + OpenStreetMap
 
 ## Deploy on Render
 
@@ -190,7 +249,7 @@ In production the server serves the built frontend from `dist/` (no Vite), uses 
 npm test
 ```
 
-Unit tests cover ranking, search parsing, application preparation, browser storage and the access rules (a parent can't read another parent's application; a centre can't read another centre's or any draft). If `MONGODB_URI` is set, an API integration test also runs against a temporary `careq_test` database on your cluster (created and dropped by the test) with two parents and two centres.
+About 200 unit tests cover ranking, search parsing, application preparation, browser storage and the access rules (a parent can't read another parent's application; a centre can't read another centre's or any draft). If `MONGODB_URI` is set, an API integration test also runs against a temporary `careq_test` database on your cluster (created and dropped by the test) with two parents and two centres.
 
 ## Project structure
 
@@ -202,6 +261,7 @@ Unit tests cover ranking, search parsing, application preparation, browser stora
 - `src/components/ParentView/`: parent pages (Find, Apply, Track, home)
 - `src/components/CentreView/`: centre pages
 - `src/data/`: demo centres, applications, messages, help content, and the Ontario open data
+- `server/mcpServer.ts`, `scripts/mcp.ts`: the read-only MCP server over the published documents
 - `scripts/`: `seed.ts`, `reset.ts`, `import-ontario-data.ts`
 
 ## Known issues
@@ -209,5 +269,7 @@ Unit tests cover ranking, search parsing, application preparation, browser stora
 - **Prepare with AI ignores N/A and due-later items:** on a draft, its checklist can still list an "if applicable" item the parent marked Not applicable, or an item due only once a space is confirmed (Leaside's deposit, Harmony's first payment), as missing. The rest of the app uses the shared rule in `src/lib/checklist.ts`; Prepare with AI (`src/lib/prepareApplication.ts`) doesn't yet.
 
 ## Next steps
+
+- **Red-team failures:** make prompt-injection and other-family questions return the exact refusal instead of the parent's own application line (4 of 10 red-team cases).
 
 - **Saved documents for parents:** save each child's documents once (type, file name, upload date), e.g. immunization record, birth certificate, proof of address, subsidy letter. When an application's checklist is built, matching items show "Ready · from your saved documents (uploaded {date})". Before sending, the parent sees which saved documents will be attached and can untick any; documents go only to the centres they're sent to. A newer version updates future drafts, never applications already sent.
