@@ -39,15 +39,17 @@ The six AI tools and their guardrails, the agent's rules and the ingestion steps
 
 Measured with the evaluation suite in `eval/` (hand-labelled questions, requirement labels and tone messages; real Gemini calls, caching off). Full report in [`eval/results.md`](eval/results.md).
 
-| Check | Baseline | After fixes |
+| Check | Baseline | After fixes (range over 3 runs) |
 | --- | --- | --- |
-| Ask CareQ: answerable questions answered from the right document | 9/10 | 9/10 |
-| Ask CareQ: correct refusals | 7/10 | **10/10** |
-| Ask CareQ: quotes verbatim in the cited passage | 14/14 | 10/10 |
-| Requirements found in the City of Toronto handbook | 2/6 | **5/6** |
-| Requirement quotes verbatim | 29/29 | 43/43 |
+| Ask CareQ: answerable questions answered from the right document | 9/10 | 10–11/12 |
+| Ask CareQ: correct refusals | 7/10 | **10/10** in all 3 |
+| Ask CareQ: quotes verbatim in the cited passage | 14/14 | 100% |
+| Requirements found in the City of Toronto handbook | 2/6 | **4–5/6** |
+| Requirement quotes verbatim | 29/29 | 100% |
 | Prepare with AI: "ready" without a matching document | 0 | 0 |
 | Tone check: harsh messages flagged, false alarms | 8/8, 0 | 8/8, 0 |
+
+3 clean runs on the current set; results vary slightly between runs.
 
 The main fix was moving guardrails out of the prompt and into server code.
 

@@ -173,6 +173,8 @@ async function startServer() {
       db: DATA_MODE === 'mongo' ? (appDbName() ?? null) : null,
       policyDb: DATA_MODE === 'mongo' ? (policyDbName() ?? null) : null,
       geminiKeyConfigured,
+      // Set only by scripts/eval.ts for the server it starts, so the eval can tell it's talking to its own server
+      ...(process.env.EVAL_RUN_TOKEN ? { evalRunToken: process.env.EVAL_RUN_TOKEN } : {}),
     });
   });
 

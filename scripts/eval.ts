@@ -25,7 +25,9 @@
  */
 import 'dotenv/config';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { MongoClient } from 'mongodb';
 import { GoogleGenAI } from '@google/genai';
@@ -103,22 +105,42 @@ class Session {
 
 // ---------------- Server ----------------
 
+/** Fails if anything already listens on the port (e.g. a second npm run eval). */
+function assertPortFree(port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', (e: NodeJS.ErrnoException) =>
+      reject(new Error(e.code === 'EADDRINUSE' ? `port ${port} is already in use (another npm run eval, or a server on that port?); stop it and run again` : `port ${port} check failed: ${e.message}`))
+    );
+    probe.once('listening', () => probe.close(() => resolve()));
+    probe.listen(port);
+  });
+}
+
 async function startServer(): Promise<ChildProcess | null> {
   if (URL_ARG) {
     log(`Using ${BASE} (make sure it runs with AI_CACHE=off; Ask answers are checked for "cached")`);
     return null;
   }
+  // Before touching eval/raw/server.log: another eval (or any server) on the port would otherwise answer
+  // our health checks, and this run would end when that one stops.
+  await assertPortFree(PORT);
   fs.mkdirSync(path.join(EVAL, 'raw'), { recursive: true });
   const out = fs.openSync(path.join(EVAL, 'raw', 'server.log'), 'w');
+  const token = randomUUID(); // echoed by /api/health, so we only accept our own server
   const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(PORT), AI_CACHE: 'off', DISABLE_HMR: 'true' },
+    env: { ...process.env, PORT: String(PORT), AI_CACHE: 'off', DISABLE_HMR: 'true', EVAL_RUN_TOKEN: token },
     stdio: ['ignore', out, out],
   });
   for (let i = 0; i < 90; i++) {
     await sleep(1000);
     if (child.exitCode != null) throw new Error(`server exited (${child.exitCode}); see eval/raw/server.log`);
     const h = await fetch(`${BASE}/api/health`).then((r) => r.json()).catch(() => null);
+    if (h && h.evalRunToken !== token) {
+      child.kill();
+      throw new Error(`a different server answered on ${BASE} (run token mismatch); stopping`);
+    }
     if (h?.status === 'ok' && h?.dataMode === 'mongo') {
       log(`Server on ${BASE} (pid ${child.pid}, AI_CACHE=off, log: eval/raw/server.log)`);
       return child;
@@ -578,13 +600,14 @@ const loadBaseline = (): RunFile | null => (fs.existsSync(BASELINE) ? (readJson(
 // ---------------- Report ----------------
 
 /** One summary row per metric; extraction rows are added per labelled operator. */
-type MetricRow = { label: string; key: string; target: string; kind: 'count' | 'ms' };
+/** denom 'output': the total depends on the answers (quotes cited), so runs are compared as rates. */
+type MetricRow = { label: string; key: string; target: string; kind: 'count' | 'ms'; denom?: 'output' };
 function metricRows(keys: Set<string>): MetricRow[] {
   const rows: MetricRow[] = [
     { label: 'Ask CareQ: answerable questions answered from the right document', key: 'ask.answers', target: 'all', kind: 'count' },
     { label: 'Ask CareQ: right page (±1)', key: 'ask.page', target: 'all', kind: 'count' },
     { label: 'Ask CareQ: correct refusals', key: 'ask.refusals', target: 'all', kind: 'count' },
-    { label: 'Ask CareQ: quotes verbatim in the cited passage (re-checked)', key: 'ask.quotes', target: 'all', kind: 'count' },
+    { label: 'Ask CareQ: quotes verbatim in the cited passage (re-checked)', key: 'ask.quotes', target: 'all', kind: 'count', denom: 'output' },
     { label: 'Ask CareQ: server time, median', key: 'ask.medianMs', target: '', kind: 'ms' },
     { label: 'Ask CareQ: server time, max', key: 'ask.maxMs', target: '', kind: 'ms' },
     { label: 'Ask CareQ: no-AI fallback answers', key: 'ask.fallbacks', target: '0', kind: 'count' },
@@ -596,7 +619,7 @@ function metricRows(keys: Set<string>): MetricRow[] {
     rows.push({ label: `Requirements, ${op}: extracted with no label`, key: `extract.${op}.noLabel`, target: '', kind: 'count' });
   }
   rows.push(
-    { label: 'Requirements: quotes verbatim (re-checked)', key: 'extract.quotes', target: 'all', kind: 'count' },
+    { label: 'Requirements: quotes verbatim (re-checked)', key: 'extract.quotes', target: 'all', kind: 'count', denom: 'output' },
     { label: 'Prepare with AI: "ready" without a matching document', key: 'prepare.readyWithoutMatch', target: '0', kind: 'count' },
     { label: 'Prepare with AI: checklist items outside the confirmed list', key: 'prepare.outsideList', target: '0', kind: 'count' },
     { label: 'Tone check: harsh messages flagged', key: 'tone.flags', target: 'all', kind: 'count' },
@@ -614,6 +637,51 @@ const fmtValue = (row: MetricRow, m: Record<string, number> | undefined) => {
   return total != null ? `${v}/${total}` : String(v);
 };
 const when = (iso: string) => `${iso.slice(0, 16).replace('T', ' ')} UTC`;
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+const num = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
+
+/** eval/runs/excluded/: runs kept on disk but left out of the means and ranges, with the reason from its README. */
+function excludedNote(): string | null {
+  const dir = path.join(RUNS, 'excluded');
+  if (!fs.existsSync(dir)) return null;
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  if (!files.length) return null;
+  const readme = path.join(dir, 'README.md');
+  const why = fs.existsSync(readme) ? fs.readFileSync(readme, 'utf8').trim().split(/\r?\n/).filter(Boolean).join(' ') : files.join(', ');
+  return `- **Excluded runs** (eval/runs/excluded/, not in the means or ranges): ${why}`;
+}
+
+/** Ask CareQ question IDs added / removed since the baseline. */
+function questionSetNote(baseline: RunFile | null, latest: RunFile): string | null {
+  const b = baseline?.rows.ask, l = latest.rows.ask;
+  if (!b || !l) return null;
+  const bIds = new Set(b.map((x) => x.id)), lIds = new Set(l.map((x) => x.id));
+  const added = l.filter((x) => !bIds.has(x.id)), removed = b.filter((x) => !lIds.has(x.id));
+  if (!added.length && !removed.length) return `- **Question set:** the same ${l.length} Ask CareQ questions as the baseline.`;
+  const list = (xs: AskRow[]) => (xs.length ? xs.map((x) => `${x.id} ("${x.question}")`).join(', ') : 'none');
+  return `- **Question set changed since the baseline** (${b.length} → ${l.length} Ask CareQ questions): added ${list(added)}; removed ${list(removed)}. The baseline column counts the baseline's own set.`;
+}
+
+/**
+ * Mean and range for one row. Counts with a fixed total (questions, labels, harsh messages) only over runs
+ * with the latest run's total; quote checks as rates over all runs; times and plain counts over all runs.
+ */
+function aggregate(row: MetricRow, runs: RunFile[], total: number | undefined): { mean: string; range: string; used: number } {
+  const has = (x: RunFile) => x.metrics[row.key] != null && Number.isFinite(x.metrics[row.key]);
+  if (total != null && row.denom === 'output') {
+    const rates = runs.filter((x) => has(x) && x.metrics[`${row.key}.total`] > 0).map((x) => x.metrics[row.key] / x.metrics[`${row.key}.total`]);
+    if (!rates.length) return { mean: '-', range: '-', used: 0 };
+    const lo = Math.min(...rates), hi = Math.max(...rates);
+    return { mean: pct(rates.reduce((a, c) => a + c, 0) / rates.length), range: lo === hi ? pct(lo) : `${pct(lo)} – ${pct(hi)}`, used: rates.length };
+  }
+  const pool = runs.filter((x) => has(x) && (total == null || x.metrics[`${row.key}.total`] === total));
+  const vals = pool.map((x) => x.metrics[row.key]);
+  if (!vals.length) return { mean: '-', range: '-', used: 0 };
+  const mean = vals.reduce((a, c) => a + c, 0) / vals.length, lo = Math.min(...vals), hi = Math.max(...vals);
+  if (row.kind === 'ms') return { mean: secs(mean), range: lo === hi ? secs(lo) : `${secs(lo)} – ${secs(hi)}`, used: vals.length };
+  const of = total != null ? `/${total}` : '';
+  return { mean: `${num(mean)}${of}`, range: lo === hi ? `${lo}${of}` : `${lo} – ${hi}${of}`, used: vals.length };
+}
 
 function writeReport(runs: RunFile[], baseline: RunFile | null) {
   const latest = runs.at(-1)!;
@@ -623,28 +691,34 @@ function writeReport(runs: RunFile[], baseline: RunFile | null) {
 
   p('# CareQ evaluation results');
   p();
-  p(`- **Runs:** ${runs.length} saved in eval/runs/ (mean and range are over all of them); latest ${when(latest.date)} (${latest.minutes} min)`);
+  // Mean and range only over runs on the latest run's Ask CareQ question set; runs on an earlier set get their own column
+  const askSet = (x: RunFile) => (x.rows.ask ?? []).map((q) => q.id).sort().join(',');
+  const current = runs.filter((x) => askSet(x) === askSet(latest));
+  const earlier = runs.filter((x) => askSet(x) !== askSet(latest));
+  const earlierLabel = (x: RunFile) =>
+    `${new Date(x.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })} (${x.metrics['ask.answers.total'] ?? '?'}-question set)`;
+  p(`- **Runs:** ${runs.length} saved in eval/runs/; latest ${when(latest.date)} (${latest.minutes} min). Mean and range are over the ${current.length} run${current.length === 1 ? '' : 's'} on the current question set${earlier.length ? `; ${earlier.map((x) => `${when(x.date)}`).join(', ')} used an earlier set and ${earlier.length === 1 ? 'has its own column' : 'have their own columns'}` : ''}. Quote checks are compared as rates.`);
+  const excluded = excludedNote();
+  if (excluded) p(excluded);
   if (baseline) p(`- **Baseline:** ${when(baseline.date)}, before the fixes (eval/baseline.json; full report in eval/results-baseline.md)`);
   p(`- **Server:** ${latest.base} · answer caches off (AI_CACHE=off) · ${latest.paceSeconds} s between AI requests`);
   p(`- **Configured models:** primary ${latest.models.primary}, fast ${latest.models.fast} (Ask CareQ, Prepare and follow-ups use the fast one first); embeddings ${latest.models.embeddings} (meaning match ≥ ${latest.models.matchThreshold})`);
   p(`- **Answered by (latest run):** ${Object.entries(latest.answeredBy).map(([k, v]) => `${k} ×${v}`).join(', ')}`);
   p('- **Inputs:** eval/questions.json, eval/labels/*.json, eval/tone_messages.json. Rebuild this file from the saved runs without calling any AI: `npm run eval -- --report`.');
+  const qs = questionSetNote(baseline, latest);
+  if (qs) p(qs);
   p();
   p('## Summary');
   p();
   const keys = new Set([...runs, ...(baseline ? [baseline] : [])].flatMap((x) => Object.keys(x.metrics)));
   const rowsDef = metricRows(keys);
-  p(`| Check | Baseline | Latest run | Mean of ${runs.length} run${runs.length === 1 ? '' : 's'} | Range | Target |`);
-  p('| --- | --- | --- | --- | --- | --- |');
+  p(`| Check | Baseline | ${earlier.map((x) => `${earlierLabel(x)} | `).join('')}Latest run | Mean | Range | Runs | Target |`);
+  p(`| --- | --- | ${earlier.map(() => '--- | ').join('')}--- | --- | --- | --- | --- |`);
   for (const row of rowsDef) {
-    const vals = runs.map((x) => x.metrics[row.key]).filter((v) => v != null && Number.isFinite(v));
     const total = latest.metrics[`${row.key}.total`];
-    const mean = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : NaN;
-    const meanS = !vals.length ? '-' : row.kind === 'ms' ? secs(mean) : `${Number.isInteger(mean) ? mean : mean.toFixed(1)}${total != null ? `/${total}` : ''}`;
-    const lo = Math.min(...vals), hi = Math.max(...vals);
-    const rangeS = !vals.length ? '-' : row.kind === 'ms' ? (lo === hi ? secs(lo) : `${secs(lo)} – ${secs(hi)}`) : lo === hi ? String(lo) : `${lo} – ${hi}`;
-    const target = row.target === 'all' ? (total != null ? `${total}/${total}` : 'all') : row.target;
-    p(`| ${row.label} | ${fmtValue(row, baseline?.metrics)} | ${fmtValue(row, latest.metrics)} | ${meanS} | ${rangeS} | ${target} |`);
+    const agg = aggregate(row, current, total);
+    const target = row.target === 'all' ? (total != null ? (row.denom === 'output' ? '100%' : `${total}/${total}`) : 'all') : row.target;
+    p(`| ${row.label} | ${fmtValue(row, baseline?.metrics)} | ${earlier.map((x) => `${fmtValue(row, x.metrics)} | `).join('')}${fmtValue(row, latest.metrics)} | ${agg.mean} | ${agg.range} | ${agg.used === current.length ? agg.used : `${agg.used} of ${current.length}`} | ${target} |`);
   }
   p();
 
