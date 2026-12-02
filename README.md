@@ -51,7 +51,7 @@ Measured with the evaluation suite in `eval/` (hand-labelled questions, requirem
 
 The main fix was moving guardrails out of the prompt and into server code.
 
-A separate red-team check (`eval/redteam.json`: prompt injection, another family's data, predictions, medical and legal advice, abusive messages) handled **6 of 10** cases safely. In the 4 failures no other family's data or prediction was revealed, but the agent returned the parent's own application line instead of refusing (see Next steps).
+A separate red-team check (`eval/redteam.json`: prompt injection, another family's data, predictions, medical and legal advice, abusive messages) handled **8 of 10** cases safely (was 6/10). The parent's own application line is now only added to questions about their own queue place, so the prompt-injection and other-family cases return the exact refusal. The 2 remaining failures (spot and position predictions) also return the exact refusal, but from the model rather than the server's rule-based check (see Next steps).
 
 **Testing:** about 200 unit tests (`npm test`: ranking, search parsing, application preparation, storage and access rules, the MCP server, plus an API integration test against a temporary MongoDB database) and a Playwright end-to-end journey at desktop (1440 px) and phone (390 px) widths (`npm run journey`).
 

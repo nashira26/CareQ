@@ -427,6 +427,9 @@ export function parseModelAnswer(text: string | undefined): ModelSentence[] | nu
  * names (a chunk that was actually retrieved); sentences left without a citation are dropped;
  * position / wait / availability only from the parent's application, in the server's own words.
  */
+/** "What does my application say?": the parent asks about their own application (not routed as a queue question). */
+const OWN_APPLICATION_Q = /\b(my|our) (\w+'s )?application\b/i;
+
 export function finaliseAnswer(
   question: string,
   sentences: ModelSentence[],
@@ -441,9 +444,13 @@ export function finaliseAnswer(
   const citations: Citation[] = [];
   const seen = new Set<string>();
   let wantsApplication = personalQuestion(question);
+  const queueQuestion = isQueueQuestion(question) || OWN_APPLICATION_Q.test(question);
   for (const s of sentences) {
     if (s.fromApplication) {
-      wantsApplication = true; // replaced by the server-written lines below
+      // Only a question about the parent's own queue place may pull in their application lines;
+      // otherwise (another family, an injected "confirm #1"…) the flagged sentence is dropped.
+      if (queueQuestion) wantsApplication = true; // replaced by the server-written lines below
+      else askDebug(`  dropped (fromApplication on a non-queue question): ${short(s.text)}`);
       continue;
     }
     if (WAIT_CLAIM.test(s.text)) {
