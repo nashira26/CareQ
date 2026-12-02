@@ -28,6 +28,7 @@ import { geminiDocEmbedder, ingestUpload } from './server/ingest';
 import { EXTRACT_SCHEMA, extractPrompt, fallbackCandidates, gatherRequirementChunks, verifyCandidates } from './server/requirementsFromDocs';
 import { POLICY_CHUNKS, PolicyChunk } from './server/policyIndexConfig';
 import { sessionAccount } from './server/auth';
+import { apiErrorHandler, asyncRoute } from './server/httpErrors';
 import { verifyLicence } from './server/licence';
 import { rateLimit, AI_LIMIT_PER_SESSION, AI_LIMIT_ANON_ASK, RATE_LIMIT_MESSAGE } from './server/rateLimit';
 import torontoAreas from './src/data/torontoAreas.json';
@@ -668,7 +669,7 @@ ${JSON.stringify(input)}`,
   // API 3: Follow-up message drafts (server/followUp.ts). Facts come from the application itself
   // (mongo mode: loaded and access-checked here); a relevant handbook line is quoted and verified.
   // The sender edits and approves; nothing is sent automatically. The tone check runs before sending.
-  app.post('/api/generate-message', aiGuard('generate-message'), async (req: Request, res: Response) => {
+  app.post('/api/generate-message', aiGuard('generate-message'), asyncRoute(async (req: Request, res: Response) => {
     const b = req.body ?? {};
     const role: 'parent' | 'centre' = b.role === 'centre' ? 'centre' : 'parent';
     const intent = typeof b.intent === 'string' && b.intent.trim() ? b.intent.trim().slice(0, 200) : 'general follow-up';
@@ -734,7 +735,7 @@ ${JSON.stringify(input)}`,
         ...fallbackFollowUp(ctx, passages),
       });
     }
-  });
+  }));
 
   // ---------------- Centre documents: list, upload (self-registered centres), requirements from documents ----------------
 
@@ -758,7 +759,7 @@ ${JSON.stringify(input)}`,
   };
 
   // The documents indexed for this centre (its operator's published handbook, or its own uploads)
-  app.get('/api/centres/:id/documents', aiGuard('centre-documents'), async (req: Request, res: Response) => {
+  app.get('/api/centres/:id/documents', aiGuard('centre-documents'), asyncRoute(async (req: Request, res: Response) => {
     const own = await ownCentre(req, res);
     if (!own) return;
     const chunks = (await getRetrieverDeps().source.all().catch(() => [] as StoredChunk[])).filter(
@@ -777,10 +778,10 @@ ${JSON.stringify(input)}`,
       documents: [...docs.values()].map(({ pages, ...d }) => ({ ...d, pages: pages.size })),
       canUpload: Boolean(own.centre.registration),
     });
-  });
+  }));
 
   // Upload a document (self-registered centres only): extract, chunk, embed if the quota allows, store
-  app.post('/api/centres/:id/documents', aiGuard('upload-document'), async (req: Request, res: Response) => {
+  app.post('/api/centres/:id/documents', aiGuard('upload-document'), asyncRoute(async (req: Request, res: Response) => {
     const own = await ownCentre(req, res);
     if (!own) return;
     if (!own.centre.registration) {
@@ -817,11 +818,11 @@ ${JSON.stringify(input)}`,
     } catch (e) {
       return res.status(400).json({ error: (e as Error).message });
     }
-  });
+  }));
 
   // Requirements from the centre's documents (retrieved chunks), each with a verified verbatim quote.
   // The centre reviews, edits and confirms before anything is published.
-  app.post('/api/centres/:id/extract-from-documents', aiGuard('extract-from-documents'), async (req: Request, res: Response) => {
+  app.post('/api/centres/:id/extract-from-documents', aiGuard('extract-from-documents'), asyncRoute(async (req: Request, res: Response) => {
     const own = await ownCentre(req, res);
     if (!own) return;
     const docKey = typeof req.body?.docKey === 'string' ? req.body.docKey.slice(0, 200) : undefined;
@@ -853,7 +854,7 @@ ${JSON.stringify(input)}`,
         chunksRead: chunks.length,
       });
     }
-  });
+  }));
 
   // API 4: Message tone check before sending
   app.post('/api/check-tone', aiGuard('check-tone'), async (req: Request, res: Response) => {
@@ -1086,6 +1087,9 @@ If it is respectful, calm, neutral, professional, or standard:
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found.' });
   });
+
+  // Last resort for /api errors (asyncRoute rejections, bad JSON bodies): JSON, without internals
+  app.use('/api', apiErrorHandler);
 
   if (process.env.NODE_ENV === 'production') {
     // Serve the built frontend (npm run build -> dist/); no Vite in production
