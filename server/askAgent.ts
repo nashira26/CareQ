@@ -580,7 +580,7 @@ const withDeadline = <T>(p: Promise<T>, deadline: number): Promise<T> => {
 };
 
 /** The model only sees what it needs to answer and cite. */
-const passageForModel = (p: AskPassage) => ({
+export const passageForModel = (p: AskPassage) => ({
   chunkId: p.chunkId,
   source: `${p.operatorName}, ${p.docTitle}, ${pageOf(p)}`,
   ...(p.scope === 'provincial' ? { note: PROVINCIAL_LABEL } : {}),
