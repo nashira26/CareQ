@@ -1,13 +1,11 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
-import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import {
   GoogleGenAI,
   Type,
   ApiError,
-  GenerateContentParameters,
   GenerateContentResponse,
 } from '@google/genai';
 import { sanitizeCriteria, parseSearchFallback } from './src/lib/searchCriteria';
@@ -16,8 +14,10 @@ import { sanitizePrepareInput, finalizePrepared, prepareFallback } from './src/l
 import type { Area, FsaCentroids } from './src/lib/rankCentres';
 import { createDataApi } from './server/api';
 import { connectMongo, ensureIndexes, isEmpty, reseed, mongo, pingMongo, MongoRepo } from './server/db';
-import { AskCache, AskModelCall, AskUser, AppFact, askCacheKey, runAskAgent } from './server/askAgent';
-import { MemoryQueryStore, MongoQueryStore, RetrieverDeps, StoredChunk, documentCentreIds, geminiQueryEmbedder, memoryChunkSource, mongoChunkSource, withUploads, UPLOADED_CHUNKS } from './server/retrieval';
+import { AskCache, AskUser, askCacheKey, runAskAgent } from './server/askAgent';
+import { RetrieverDeps, StoredChunk, documentCentreIds, geminiQueryEmbedder, UPLOADED_CHUNKS } from './server/retrieval';
+import { GEMINI_FALLBACK_TIMEOUT_MS, GeminiParams, GeminiTimeoutError, createCallModel, isRetryable, modelsFor } from './server/geminiModels';
+import { buildRetrieverDeps, createAskModel, parentApplicationsLookup } from './server/askWiring';
 import { appDbName, policyDbName } from './server/dbNames';
 import { actorOf, type AccountRecord } from './src/lib/world';
 import type { Centre } from './src/data/mockData';
@@ -39,9 +39,7 @@ dotenv.config();
 // Places the search keyword parser recognises: neighbourhoods and districts (districts are search-only)
 const SEARCH_AREAS: Area[] = [...(torontoAreas as { areas: Area[] }).areas, ...(torontoAreas as { districts: Area[] }).districts];
 
-// Single place to set the Gemini model. Override with the GEMINI_MODEL env var.
-// gemini-3.8-flash is listed but timed out (504) in testing on 2026-11-05; gemini-3.5-flash responds.
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+// Models (GEMINI_MODEL, backups, modelsFor) and the single-call wrapper: server/geminiModels.ts
 
 // Max time to wait for Gemini before using the non-AI fallback. Override with GEMINI_TIMEOUT_MS.
 const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 15000;
@@ -57,43 +55,6 @@ const ENDPOINT_TIMEOUT_DEFAULTS: Record<string, number> = {
 const timeoutFor = (endpoint: string) =>
   Number(process.env[`GEMINI_TIMEOUT_MS_${endpoint.toUpperCase().replace(/-/g, '_')}`]) || ENDPOINT_TIMEOUT_DEFAULTS[endpoint] || GEMINI_TIMEOUT_MS;
 
-// Backup model, tried once when the main model times out or is overloaded (429/503).
-// gemini-3.5-flash-lite was the fastest reliable other flash model in testing on 2026-11-05.
-const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
-const GEMINI_FALLBACK_TIMEOUT_MS = Number(process.env.GEMINI_FALLBACK_TIMEOUT_MS) || 10000;
-
-// Ask CareQ: each turn of its first model is cut off after this, so a stalled call leaves time for the
-// backup inside the 15 s budget (flash-lite turns take 1–3 s; single calls stalled for 7–14 s in the
-// 2026-11-08 debug runs).
-const ASK_TURN_TIMEOUT_MS = Number(process.env.GEMINI_ASK_TURN_TIMEOUT_MS) || 5000;
-
-/**
- * Models per AI endpoint: GEMINI_MODEL_<ENDPOINT> (first) and GEMINI_BACKUP_MODEL_<ENDPOINT> (tried
- * once on timeout/429/503), e.g. GEMINI_MODEL_ASK_CAREQ, GEMINI_BACKUP_MODEL_PREPARE_APPLICATION.
- * Defaults: GEMINI_MODEL, then GEMINI_FALLBACK_MODEL; except the parent-facing endpoints where speed
- * matters, which start with the fast model and keep the main model as backup:
- *  - Ask CareQ runs 2–3 model turns inside 15 s (flash-lite answered correctly in ~2 s, 2026-11-07 eval);
- *  - Prepare with AI and follow-up drafts: gemini-3.5-flash timed out at 15 s on Prepare in the
- *    2026-11-08 eval (17.2 s with the backup); flash-lite produced the same checks.
- *  - Find search parsing: gemini-3.5-flash timed out (15 s) or was overloaded on 4 of 5 test searches
- *    on 2026-11-11; flash-lite parsed the same criteria in 1–7 s.
- * The centre-side policy readers keep the main model first, where quality matters more than speed.
- */
-const FAST_FIRST = { primary: GEMINI_FALLBACK_MODEL, backup: GEMINI_MODEL };
-const ENDPOINT_MODEL_DEFAULTS: Record<string, { primary: string; backup: string }> = {
-  'parse-search': FAST_FIRST,
-  'ask-careq': FAST_FIRST,
-  'prepare-application': FAST_FIRST,
-  'generate-message': FAST_FIRST,
-};
-const modelsFor = (endpoint: string) => {
-  const key = endpoint.toUpperCase().replace(/-/g, '_');
-  const d = ENDPOINT_MODEL_DEFAULTS[endpoint] ?? { primary: GEMINI_MODEL, backup: GEMINI_FALLBACK_MODEL };
-  return {
-    primary: process.env[`GEMINI_MODEL_${key}`] || d.primary,
-    backup: process.env[`GEMINI_BACKUP_MODEL_${key}`] || d.backup,
-  };
-};
 const AI_ENDPOINTS = ['extract-policy-requirements', 'extract-from-documents', 'parse-search', 'explain-results', 'prepare-application', 'generate-message', 'check-tone', 'ask-careq'];
 
 // In-memory cache of successful Gemini answers, so repeated demo inputs answer instantly.
@@ -101,13 +62,6 @@ const CACHE_TTL_MS = 30 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
 /** AI_CACHE=off: no response caching at all (Gemini calls and Ask CareQ answers), e.g. for npm run eval. */
 const AI_CACHE_OFF = process.env.AI_CACHE === 'off';
-
-class GeminiTimeoutError extends Error {}
-
-/** Errors worth retrying on the backup model: our timeout, rate limit, or overload. */
-const isRetryable = (err: unknown): boolean =>
-  err instanceof GeminiTimeoutError ||
-  (err instanceof ApiError && (err.status === 429 || err.status === 503));
 
 /** Why an endpoint used its fallback: 'timeout' if Gemini took too long, otherwise 'error'. */
 const fallbackReasonFor = (err: unknown): 'timeout' | 'error' =>
@@ -258,40 +212,12 @@ async function startServer() {
     },
   });
 
-  type GeminiParams = Omit<GenerateContentParameters, 'model'>;
   type GeminiResult = { response: GenerateContentResponse; modelUsed: string };
 
   const geminiCache = new Map<string, GeminiResult & { expiresAt: number }>();
 
-  // One call to one model, cut off after timeoutMs.
-  const callModel = async (
-    label: string,
-    model: string,
-    params: GeminiParams,
-    timeoutMs: number
-  ): Promise<GenerateContentResponse> => {
-    const controller = new AbortController();
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        console.warn(`[gemini] ${label}: ${model} timed out after ${timeoutMs}ms`);
-        reject(new GeminiTimeoutError(`${model} timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-    });
-    try {
-      return await Promise.race([
-        ai.models.generateContent({
-          ...params,
-          model,
-          config: { ...params.config, abortSignal: controller.signal },
-        }),
-        timeout,
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  // One call to one model, cut off after timeoutMs (server/geminiModels.ts)
+  const callModel = createCallModel(ai);
 
   // Every Gemini call goes through here: cache -> main model -> backup model (once) -> throw.
   // When this throws, the endpoint uses its non-AI fallback.
@@ -972,23 +898,7 @@ If it is respectful, calm, neutral, professional, or standard:
   const getRetrieverDeps = (): RetrieverDeps => {
     const db = DATA_MODE === 'mongo' ? mongo.db : null;
     if (retrieverDeps && retrieverDeps.db === db) return retrieverDeps.deps;
-    let deps: RetrieverDeps;
-    if (db) {
-      // Published index and query cache from MONGODB_POLICY_DB; a centre's own uploads live in MONGODB_DB
-      const policyDb = mongo.policyDb ?? db;
-      const source = policyDb === db ? mongoChunkSource(db) : withUploads(mongoChunkSource(policyDb), mongoChunkSource(db, undefined, UPLOADED_CHUNKS));
-      deps = { source, embed, queryStore: new MongoQueryStore(policyDb, policyDb !== db), log: console.warn };
-    } else {
-      // Local mode (or MongoDB not connected yet): the index file written by npm run build:index, if present
-      const file = path.resolve(__dirname, 'data', 'index', 'policyChunks.json');
-      let chunks: StoredChunk[] = [];
-      try {
-        if (fs.existsSync(file)) chunks = JSON.parse(fs.readFileSync(file, 'utf8')).chunks ?? [];
-      } catch (e) {
-        console.warn('[ask-careq] could not read data/index/policyChunks.json:', (e as Error).message);
-      }
-      deps = { source: memoryChunkSource(chunks), embed, queryStore: new MemoryQueryStore(), log: console.warn };
-    }
+    const deps = buildRetrieverDeps(db, mongo.policyDb, embed, path.resolve(__dirname, 'data', 'index', 'policyChunks.json'));
     retrieverDeps = { db, deps };
     return deps;
   };
@@ -1010,26 +920,7 @@ If it is respectful, calm, neutral, professional, or standard:
 
     // get_my_application: a signed-in parent's own applications at this centre (never drafts), from MongoDB
     const db = DATA_MODE === 'mongo' ? mongo.db : null;
-    const getApplications =
-      user.kind === 'parent' && centreId && db
-        ? async (): Promise<AppFact[]> => {
-            const repo = new MongoRepo(db);
-            const [apps, centre] = await Promise.all([repo.listApplications({ parentAccountId: user.accountId, centreId }), repo.getCentre(centreId)]);
-            return apps
-              .filter((a) => a.status !== 'Draft')
-              .map((a) => ({
-                childName: a.childName,
-                centreName: centre?.name ?? 'the centre',
-                status: a.status,
-                position: typeof a.waitlistPosition === 'number' && a.waitlistPosition > 0 ? a.waitlistPosition : null,
-                reportedBy: a.waitlistReportedBy ?? null,
-                reportedDate: a.waitlistReportedDate ?? null,
-                estimate: a.waitlistEstimate ?? null,
-                // Demo centres (real or fictional) are simulated; a self-registered centre's data is not
-                simulated: !centre?.registration,
-              }));
-          }
-        : undefined;
+    const getApplications = user.kind === 'parent' && centreId && db ? parentApplicationsLookup(db, user.accountId, centreId) : undefined;
 
     const cacheKey = askCacheKey(user, centreId, question);
     // ASK_DEBUG=1 or AI_CACHE=off: every question runs for real (so repeated runs show the full log)
@@ -1041,22 +932,7 @@ If it is respectful, calm, neutral, professional, or standard:
 
     // One model pair per request: the endpoint's first model, and its backup from then on if that fails
     const { primary, backup } = modelsFor('ask-careq');
-    let current = primary;
-    const askModel: AskModelCall = async (params, deadline) => {
-      const remaining = () => deadline - Date.now();
-      try {
-        const timeout = Math.min(current === primary ? ASK_TURN_TIMEOUT_MS : GEMINI_FALLBACK_TIMEOUT_MS, remaining());
-        return { response: await callModel('ask-careq', current, params, timeout), modelUsed: current };
-      } catch (err) {
-        if (current !== primary || primary === backup || !isRetryable(err) || remaining() < 2000) throw err;
-        console.warn(`[gemini] ask-careq: ${primary} failed (${err instanceof ApiError ? `HTTP ${err.status}` : 'timeout'}); retrying with ${backup}`);
-        current = backup;
-        // A search already returned passages: the backup answers from them (no new search), so it fits in the time left
-        const hasPassages = params.contents.some((c) => c.parts?.some((p) => ((p.functionResponse?.response as any)?.result?.passages?.length ?? 0) > 0));
-        const retry = hasPassages ? { ...params, config: { ...params.config, toolConfig: { functionCallingConfig: { mode: 'NONE' as any } } } } : params;
-        return { response: await callModel('ask-careq', current, retry, Math.min(GEMINI_FALLBACK_TIMEOUT_MS, remaining())), modelUsed: current };
-      }
-    };
+    const askModel = createAskModel(primary, backup, callModel);
 
     const started = Date.now();
     const result = await runAskAgent({ question: question.trim().slice(0, 500), centreId, deps: getRetrieverDeps(), getApplications }, askModel);
