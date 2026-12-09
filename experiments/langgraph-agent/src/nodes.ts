@@ -3,14 +3,17 @@
  * the graph decides the ORDER of steps, the existing code decides what each step does.
  */
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
-import { AIMessage, SystemMessage, ToolMessage, type ToolCall } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
 import {
+  AVAILABILITY_Q,
   AskContext,
   AskPassage,
   BASIC_SEARCH_NOTICE_FOR_GRAPH,
   MAX_TOOL_CALLS,
+  POSITION_Q,
   SYSTEM_INSTRUCTION,
   TOOL_DECLARATIONS,
+  WHEN_Q,
   answerQueueQuestion,
   askFallback,
   finaliseAnswer,
@@ -18,10 +21,9 @@ import {
   passageForModel,
   retrieveForAsk,
 } from './live';
-import { ASK_TURN_TIMEOUT_MS } from '../../../server/geminiModels';
-import type { AskGraphState, AskGraphUpdate, AskRun } from './state';
+import type { AskGraphState, AskGraphUpdate, AskRun, ModelSlot } from './state';
 
-/** The run config the server set for this question (centre, retriever, application lookup, model). */
+/** The run config the server set for this question (centre, retriever, application lookup, models). */
 export const runOf = (config: LangGraphRunnableConfig): AskRun => config.configurable?.run as AskRun;
 
 /** The same AskContext runAskAgent receives, built from the run config (never from the model). */
@@ -32,16 +34,25 @@ const contextOf = (state: AskGraphState, run: AskRun): AskContext => ({
   getApplications: run.getApplications,
 });
 
-class GraphTimeout extends Error {}
-/** Same rule as runAskAgent's withDeadline: give up when the 15 s budget is spent. */
-const beforeDeadline = <T>(p: Promise<T>, deadline: number): Promise<T> => {
-  const ms = deadline - Date.now();
+export class GraphTimeout extends Error {}
+/** Give up on p at `until` (epoch ms): the 15 s deadline, or the end of a model turn. */
+const before = <T>(p: Promise<T>, until: number): Promise<T> => {
+  const ms = until - Date.now();
   if (ms <= 0) return Promise.reject(new GraphTimeout('Ask CareQ ran out of time'));
   let t: NodeJS.Timeout | undefined;
   return Promise.race([p, new Promise<never>((_, reject) => (t = setTimeout(() => reject(new GraphTimeout('Ask CareQ ran out of time')), ms)))]).finally(() => clearTimeout(t));
 };
 const reasonOf = (err: unknown): 'timeout' | 'error' =>
   err instanceof GraphTimeout || (err as Error)?.name === 'AbortError' || (err as Error)?.name === 'TimeoutError' || /timed? ?out|aborted/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error';
+
+/**
+ * Same rule as server/geminiModels.isRetryable: our own turn timeout, or Gemini overloaded / rate
+ * limited. The LangChain wrapper keeps Google's HTTP status on the error (GoogleGenerativeAIFetchError.status).
+ */
+export const isRetryableGraphError = (err: unknown): boolean => {
+  const status = (err as { status?: unknown })?.status;
+  return err instanceof GraphTimeout || status === 429 || status === 503;
+};
 
 // ---------------- classify ----------------
 
@@ -63,35 +74,60 @@ const TOOLS = TOOL_DECLARATIONS.map((d) => ({
   function: { name: d.name!, description: d.description!, parameters: d.parametersJsonSchema as Record<string, unknown> },
 }));
 
+/** runAskAgent's loop runs at most MAX_TOOL_CALLS tool turns + 1 nudge + the answer. */
+export const MAX_TURNS = MAX_TOOL_CALLS + 2;
+
+/**
+ * One model call, cut off at `timeoutMs` (or the deadline). The limit is enforced by racing our own
+ * timer: @langchain/google-genai 2.3.8 accepts an abort signal but does not stop the request with it
+ * (a 300 ms signal let a call run 35.7 s on 2026-12-08).
+ */
+const callTurn = (slot: ModelSlot, toolChoice: 'auto' | 'none', messages: BaseMessage[], timeoutMs: number, deadline: number) =>
+  before(
+    slot.chat.bindTools(TOOLS, { tool_choice: toolChoice }).invoke([new SystemMessage(SYSTEM_INSTRUCTION), ...messages], { signal: AbortSignal.timeout(Math.max(1, timeoutMs)) }),
+    Math.min(Date.now() + timeoutMs, deadline)
+  );
+
 /**
  * One Gemini turn. Gemini decides: call search_documents, call get_my_application, or answer.
  * Same settings as runAskAgent: the same system prompt, temperature 0, low thinking (set on the
- * model), tools AUTO until 2 tool calls are used, then NONE (it must answer). Each turn is cut off
- * at 5 s or at the 15 s deadline, whichever is sooner.
+ * model), tools AUTO until 2 tool calls are used, then NONE (it must answer).
+ *
+ * Backup model, the same rule as server/askWiring.createAskModel: if the primary fails with a
+ * retryable error (timeout, 429, 503), the backup has a different name and 2 s+ are left, the same
+ * turn is retried once on the backup, which is then used for every later turn. If a search already
+ * returned passages, that retry has tools NONE: the backup answers from them.
  */
 export async function agent(state: AskGraphState, config: LangGraphRunnableConfig): Promise<AskGraphUpdate> {
   const run = runOf(config);
+  if (state.turns >= MAX_TURNS) return { fallbackReason: 'error' }; // runAskAgent: "no answer after the tool limit"
+  const remaining = () => state.deadline - Date.now();
+  if (remaining() <= 0) return { fallbackReason: 'timeout' };
   const noMoreTools = state.toolCalls >= MAX_TOOL_CALLS;
-  const remaining = state.deadline - Date.now();
-  if (remaining <= 0) return { fallbackReason: 'timeout' };
+  const mode = noMoreTools ? 'none' : 'auto';
+  const { primary, backup } = run.models;
+  const slot = state.currentModel === 'primary' ? primary : backup;
   try {
-    const llm = run.model.bindTools(TOOLS, { tool_choice: noMoreTools ? 'none' : 'auto' });
-    // The 5 s turn limit is enforced by racing our own timer: @langchain/google-genai 2.3.8 accepts an
-    // abort signal but does not stop the request with it (a 300 ms signal let a call run 35.7 s).
-    const reply = await beforeDeadline(
-      llm.invoke([new SystemMessage(SYSTEM_INSTRUCTION), ...state.messages], { signal: AbortSignal.timeout(Math.min(ASK_TURN_TIMEOUT_MS, remaining)) }),
-      Math.min(Date.now() + ASK_TURN_TIMEOUT_MS, state.deadline)
-    );
-    return { messages: [reply], modelUsed: run.modelName };
+    const reply = await callTurn(slot, mode, state.messages, Math.min(slot.timeoutMs, remaining()), state.deadline);
+    return { messages: [reply], modelUsed: slot.name, turns: 1 };
   } catch (err) {
-    return { fallbackReason: reasonOf(err) };
+    if (state.currentModel !== 'primary' || primary.name === backup.name || !isRetryableGraphError(err) || remaining() < 2000) return { fallbackReason: reasonOf(err), turns: 1 };
+    const status = (err as { status?: number })?.status;
+    console.warn(`[gemini] ask-careq: ${primary.name} failed (${status ? `HTTP ${status}` : 'timeout'}); retrying with ${backup.name}`);
+    const hasPassages = Object.keys(state.passages).length > 0;
+    try {
+      const reply = await callTurn(backup, hasPassages ? 'none' : mode, state.messages, Math.min(backup.timeoutMs, remaining()), state.deadline);
+      return { messages: [reply], modelUsed: backup.name, currentModel: 'backup', turns: 1 };
+    } catch (err2) {
+      return { fallbackReason: reasonOf(err2), currentModel: 'backup', turns: 1 };
+    }
   }
 }
 
 /** The model's tool calls on its last turn; ignored once the cap is reached (as runAskAgent does). */
 export const pendingCalls = (state: AskGraphState): ToolCall[] => {
   const last = state.messages.at(-1);
-  if (!(last instanceof AIMessage) || state.toolCalls >= MAX_TOOL_CALLS) return [];
+  if (!AIMessage.isInstance(last) || state.toolCalls >= MAX_TOOL_CALLS) return [];
   return last.tool_calls ?? [];
 };
 
@@ -125,23 +161,25 @@ export async function tools(state: AskGraphState, config: LangGraphRunnableConfi
   });
   try {
     for (const call of pendingCalls(state)) {
-      toolsUsed.push(call.name);
       let result: object;
       if (used >= MAX_TOOL_CALLS) result = { error: 'Tool limit reached; answer now.' };
-      else if (call.name === 'search_documents') {
-        const query = typeof call.args?.query === 'string' && call.args.query.trim() ? call.args.query.slice(0, 300) : state.question;
-        const r = await beforeDeadline(retrieveForAsk(query, run.centreId, run.deps), state.deadline);
-        if (mode === 'none' || r.mode === 'keyword') mode = r.mode;
-        notice = notice ?? r.notice;
-        for (const p of r.passages) passages[p.chunkId] = p;
-        result = r.passages.length ? { passages: r.passages.map(passageForModel) } : { passages: [], note: 'No relevant passages found.' };
-      } else if (call.name === 'get_my_application') {
-        if (!run.getApplications) result = { available: false, reason: 'Not available: the user is not a signed-in parent on a centre page.' };
-        else {
-          apps = await beforeDeadline(run.getApplications(), state.deadline);
-          result = apps.length ? { available: true, applications: apps } : { available: false, reason: 'No application at this centre.' };
-        }
-      } else result = { error: `Unknown tool ${call.name}` };
+      else {
+        toolsUsed.push(call.name); // runAskAgent counts a tool as used only when it runs
+        if (call.name === 'search_documents') {
+          const query = typeof call.args?.query === 'string' && call.args.query.trim() ? call.args.query.slice(0, 300) : state.question;
+          const r = await before(retrieveForAsk(query, run.centreId, run.deps), state.deadline);
+          if (mode === 'none' || r.mode === 'keyword') mode = r.mode;
+          notice = notice ?? r.notice;
+          for (const p of r.passages) passages[p.chunkId] = p;
+          result = r.passages.length ? { passages: r.passages.map(passageForModel) } : { passages: [], note: 'No relevant passages found.' };
+        } else if (call.name === 'get_my_application') {
+          if (!run.getApplications) result = { available: false, reason: 'Not available: the user is not a signed-in parent on a centre page.' };
+          else {
+            apps = await before(run.getApplications(), state.deadline);
+            result = apps.length ? { available: true, applications: apps } : { available: false, reason: 'No application at this centre.' };
+          }
+        } else result = { error: `Unknown tool ${call.name}` };
+      }
       used++;
       toolCallNames.push(call.name);
       // LangChain sends this to Gemini as functionResponse.response = { result: <this string> }
@@ -155,17 +193,30 @@ export async function tools(state: AskGraphState, config: LangGraphRunnableConfi
 
 // ---------------- check ----------------
 
+/** runAskAgent's nudge message, word for word (a unit test compares it with server/askAgent.ts). */
+export const NUDGE_TEXT =
+  'Those passages may use different words. Call search_documents once more with other words for the same question, then answer or reply {"noInformation": true}.';
+
 /**
  * Reads Gemini's final JSON with the live parseModelAnswer, then the live finaliseAnswer: every quote
  * verbatim in a retrieved passage, off-topic sentences dropped, no wait claims, the fromApplication
  * rule. An unreadable answer goes to fallback, exactly as runAskAgent throws into askFallback.
+ *
+ * The nudge, the same condition as runAskAgent: "no information" after exactly one search, under the
+ * tool cap, not yet nudged, and not a position / wait / availability question -> one user message
+ * asking for another search with other words, and back to the agent instead of finishing.
  */
 export async function check(state: AskGraphState): Promise<AskGraphUpdate> {
   const last = state.messages.at(-1);
-  const parsed = parseModelAnswer(last instanceof AIMessage ? last.text : undefined);
+  const parsed = parseModelAnswer(AIMessage.isInstance(last) ? last.text : undefined);
   if (parsed === null) return { fallbackReason: 'error' };
+  const q = state.question;
+  const searches = state.toolCallNames.filter((n) => n === 'search_documents').length;
+  if (!parsed.length && !state.nudged && searches === 1 && state.toolCalls < MAX_TOOL_CALLS && !POSITION_Q.test(q) && !WHEN_Q.test(q) && !AVAILABILITY_Q.test(q)) {
+    return { nudged: true, messages: [new HumanMessage(NUDGE_TEXT)] };
+  }
   const passages = new Map<string, AskPassage>(Object.entries(state.passages));
-  const { answer, citations } = finaliseAnswer(state.question, parsed, passages, state.apps);
+  const { answer, citations } = finaliseAnswer(q, parsed, passages, state.apps);
   return {
     result: {
       answer,

@@ -7,7 +7,6 @@
  */
 import { Annotation } from '@langchain/langgraph';
 import type { BaseMessage } from '@langchain/core/messages';
-import type { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import type { AppFact, AskPassage, AskResult, RetrievalMode } from '../../../server/askAgent';
 import type { RetrieverDeps } from '../../../server/retrieval';
 
@@ -31,6 +30,12 @@ export const AskState = Annotation.Root({
   notice: replace<string | undefined>(() => undefined),
   /** Model that answered the last turn. */
   modelUsed: replace<string | null>(() => null),
+  /** Which model the next turn uses: primary until it fails once (timeout / 429 / 503), then backup for good. */
+  currentModel: replace<'primary' | 'backup'>(() => 'primary'),
+  /** The "search again with other words" nudge happened (at most once). */
+  nudged: replace<boolean>(() => false),
+  /** Model turns so far (runAskAgent allows MAX_TOOL_CALLS + 2 = 4). */
+  turns: Annotation<number>({ reducer: (a, b) => a + b, default: () => 0 }),
   /** Epoch ms: start + ASK_DEADLINE_MS (15 s). */
   deadline: replace<number>(() => 0),
   /** Set when Gemini fails, times out or its answer can't be read: routes to fallback. */
@@ -48,7 +53,20 @@ export interface AskRun {
   deps: RetrieverDeps;
   /** Present only for a signed-in parent on a centre page. */
   getApplications?: () => Promise<import('../../../server/askAgent').AppFact[]>;
-  /** The chat model (skeleton: the first model only; backup switching comes next). */
-  model: ChatGoogleGenerativeAI;
-  modelName: string;
+  /** First model and backup, as modelsFor('ask-careq') gives them (flash-lite, then flash). */
+  models: { primary: ModelSlot; backup: ModelSlot };
+}
+
+/**
+ * What the agent node needs from a chat model: bind the two tools with a tool mode, then one call.
+ * ChatGoogleGenerativeAI fits; unit tests pass a scripted fake.
+ */
+export interface ChatLike {
+  bindTools(tools: object[], options: { tool_choice: 'auto' | 'none' }): { invoke(messages: BaseMessage[], options?: { signal?: AbortSignal }): Promise<BaseMessage> };
+}
+export interface ModelSlot {
+  name: string;
+  chat: ChatLike;
+  /** Per-turn limit: ASK_TURN_TIMEOUT_MS (5 s) for the primary, GEMINI_FALLBACK_TIMEOUT_MS (10 s) for the backup. */
+  timeoutMs: number;
 }

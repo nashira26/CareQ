@@ -3,6 +3,9 @@
  * every name is re-exported from the deployed server modules.
  */
 export {
+  AVAILABILITY_Q,
+  POSITION_Q,
+  WHEN_Q,
   MAX_TOOL_CALLS,
   ASK_DEADLINE_MS,
   SYSTEM_INSTRUCTION,

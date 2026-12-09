@@ -6,7 +6,8 @@
  */
 import 'dotenv/config';
 import { runAskGraph } from './src/graph';
-import { askRun, connect } from './src/setup';
+import { askRun } from './src/runner';
+import { applicationsFor, connectDirect } from '../../scripts/askDirect';
 
 const args = process.argv.slice(2);
 const question = args.find((a) => !a.startsWith('--'));
@@ -19,10 +20,10 @@ const short = (v: unknown) => {
   return s.length > 400 ? `${s.slice(0, 400)}…` : s;
 };
 
-const conn = await connect();
+const conn = await connectDirect();
 try {
   const started = Date.now();
-  const result = await runAskGraph(question, await askRun(conn, centre, as), (node, update) => console.log(`[${((Date.now() - started) / 1000).toFixed(1)} s] ${node}: ${short(update)}`));
+  const result = await runAskGraph(question, askRun(conn.deps, centre, await applicationsFor(conn.db, centre, as)), (node, update) => console.log(`[${((Date.now() - started) / 1000).toFixed(1)} s] ${node}: ${short(update)}`));
   console.log(`\nDone in ${Date.now() - started} ms · aiMode ${result.aiMode} · model ${result.modelUsed ?? '-'} · tools ${result.toolsUsed.join(',') || '-'} · ${result.retrievalMode}`);
   console.log(`\nAnswer:\n${result.answer}\n`);
   for (const c of result.citations) console.log(`- [${c.kind}] ${c.operatorName}, ${c.docTitle}, ${c.page}: "${c.quote}"`);
