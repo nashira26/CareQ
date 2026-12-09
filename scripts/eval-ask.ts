@@ -38,6 +38,9 @@ if (!['demo', 'main', 'all'].includes(SET)) throw new Error('--set must be demo,
 const DIRECT = opt('direct') as AgentName | 'both' | undefined;
 if (DIRECT && !['current', 'langgraph', 'both'].includes(DIRECT)) throw new Error('--direct must be current, langgraph or both');
 const RUNS = Math.max(1, Number(opt('runs') ?? 1));
+/** --first-run=2: number the runs from 2 (and alternate the order as run 2 would), so --runs=3 can be split into three commands. */
+const FIRST_RUN = Math.max(1, Number(opt('first-run') ?? 1));
+const LAST_RUN = FIRST_RUN + RUNS - 1;
 const OUT = opt('out');
 const ONLY = opt('only')?.split(',');
 const PRIYA = 'priya@example.ca';
@@ -250,7 +253,7 @@ async function main() {
 
   const rows: Row[] = [];
   let asked = 0;
-  for (let run = 1; run <= RUNS; run++) {
+  for (let run = FIRST_RUN; run <= LAST_RUN; run++) {
     for (const [i, q] of QUESTIONS.entries()) {
       // Two agents: alternate which goes first, so neither always gets the second (warmer) call
       const order = modes.length > 1 && (i + run) % 2 === 1 ? [...modes].reverse() : modes;
@@ -273,7 +276,7 @@ async function main() {
     }
   }
 
-  for (let run = 1; run <= RUNS; run++)
+  for (let run = FIRST_RUN; run <= LAST_RUN; run++)
     for (const mode of modes) {
       const these = rows.filter((r) => r.run === run && r.mode === mode);
       console.log(`\n## Run ${run} · ${mode}`);
@@ -285,7 +288,7 @@ async function main() {
   console.log('\n## Summary\n\n| Version | Run | Demo pass | Main correct (answers · refusals) | Quotes verbatim | Fallbacks | Answered by (questions) | Median / max (Gemini questions) |');
   console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
   for (const mode of modes)
-    for (let run = 1; run <= RUNS; run++) {
+    for (let run = FIRST_RUN; run <= LAST_RUN; run++) {
       const these = rows.filter((r) => r.run === run && r.mode === mode);
       const demo = these.filter((r) => r.q.set === 'demo');
       const main = these.filter((r) => r.q.set === 'main').map((r) => r.graded!);
@@ -307,7 +310,7 @@ async function main() {
   }
 
   if (OUT) {
-    fs.writeFileSync(OUT, JSON.stringify({ date: new Date().toISOString(), set: SET, modes, runs: RUNS, paceSeconds: PACE_MS / 1000, rows: rows.map((r) => ({ run: r.run, mode: r.mode, id: r.q.id, question: r.q.question, as: r.q.as, centreId: r.q.centreId, status: r.status, pass: r.pass, data: r.data })) }, null, 2));
+    fs.writeFileSync(OUT, JSON.stringify({ date: new Date().toISOString(), set: SET, modes, runs: RUNS, firstRun: FIRST_RUN, paceSeconds: PACE_MS / 1000, rows: rows.map((r) => ({ run: r.run, mode: r.mode, id: r.q.id, question: r.q.question, as: r.q.as, centreId: r.q.centreId, status: r.status, pass: r.pass, data: r.data })) }, null, 2));
     console.log(`\nSaved ${rows.length} rows to ${OUT}`);
   }
   await closeGradingMongo();
