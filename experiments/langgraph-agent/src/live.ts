@@ -11,11 +11,14 @@ export {
   SYSTEM_INSTRUCTION,
   TOOL_DECLARATIONS,
   answerQueueQuestion,
+  askFailureKind,
   askFallback,
   finaliseAnswer,
+  logAskFallback,
   parseModelAnswer,
   passageForModel,
   retrieveForAsk,
+  withAskModel,
 } from '../../../server/askAgent';
 export type { AskContext, AskPassage, AskResult } from '../../../server/askAgent';
 export { BASIC_SEARCH_NOTICE as BASIC_SEARCH_NOTICE_FOR_GRAPH } from '../../../server/retrieval';

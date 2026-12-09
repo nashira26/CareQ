@@ -40,6 +40,8 @@ export const AskState = Annotation.Root({
   deadline: replace<number>(() => 0),
   /** Set when Gemini fails, times out or its answer can't be read: routes to fallback. */
   fallbackReason: replace<'timeout' | 'error' | undefined>(() => undefined),
+  /** The failure type for the log line, the same text as the live agent's (live askFailureKind). */
+  fallbackKind: replace<string | undefined>(() => undefined),
   /** The final answer, same shape as runAskAgent's. Set by classify, check or fallback. */
   result: replace<AskResult | null>(() => null),
 });

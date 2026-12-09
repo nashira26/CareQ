@@ -503,6 +503,29 @@ export function finaliseAnswer(
 
 // ---------------- Non-AI fallback ----------------
 
+/** The model whose call failed, kept on the error so the fallback log can name it (createAskModel sets it). */
+export const withAskModel = (err: unknown, model: string): unknown => {
+  if (err && typeof err === 'object') Object.defineProperty(err, 'askModel', { value: model, configurable: true });
+  return err;
+};
+
+/**
+ * For the fallback log line: the type of failure only, never the question, the answer or the error
+ * text. "HTTP 429 (gemini-3.5-flash)", "timeout", "tool limit" (a tool call past the cap: the r9
+ * case), "unreadable answer", or the error's class name (e.g. a database error).
+ */
+export function askFailureKind(err: unknown, reason: 'timeout' | 'error'): string {
+  if (reason === 'timeout') return 'timeout';
+  const e = err as { status?: unknown; askModel?: string; message?: string; constructor?: { name?: string } } | undefined;
+  if (typeof e?.status === 'number') return `HTTP ${e.status}${e.askModel ? ` (${e.askModel})` : ''}`;
+  if (/tool limit/.test(e?.message ?? '')) return 'tool limit';
+  if (/did not return the answer JSON/.test(e?.message ?? '')) return 'unreadable answer';
+  return e?.constructor?.name || 'unknown';
+}
+
+/** One line per Ask CareQ fallback, e.g. "[ask] fallback error: HTTP 429 (gemini-3.5-flash)". The eval watchdog stops on HTTP 429. */
+export const logAskFallback = (reason: 'timeout' | 'error', kind: string) => console.warn(`[ask] fallback ${reason}: ${kind}`);
+
 export async function askFallback(
   ctx: AskContext,
   reason: 'timeout' | 'error',
@@ -678,6 +701,7 @@ export async function runAskAgent(ctx: AskContext, model: AskModelCall, deadline
         const parsed = parseModelAnswer(response.text);
         askDebug(`model ${used} answer:`, parsed === null ? `unparseable: ${short(response.text ?? '', 300)}` : parsed.length ? '' : 'noInformation');
         for (const ms of parsed ?? []) askDebug(`  sentence: ${short(ms.text)} · sources ${JSON.stringify(ms.sources ?? [])}`);
+        if (parsed === null && noMoreTools && response.functionCalls?.length) throw new Error('Ask CareQ: tool call after the tool limit');
         if (parsed === null) throw new Error('Ask CareQ: the model did not return the answer JSON');
         // "No information" after a single search: ask once for another search with different words
         const searches = toolCallNames.filter((n) => n === 'search_documents').length;
@@ -705,6 +729,7 @@ export async function runAskAgent(ctx: AskContext, model: AskModelCall, deadline
     throw new Error('Ask CareQ: no answer after the tool limit');
   } catch (err) {
     const reason = err instanceof AskTimeout || (err as Error)?.name === 'GeminiTimeoutError' || /timed out/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error';
+    logAskFallback(reason, askFailureKind(err, reason));
     const result = await askFallback(ctx, reason, passages.size ? { passages: [...passages.values()], mode: st.mode, notice: st.notice, apps: st.apps } : st.apps ? { passages: [], mode: st.mode, apps: st.apps } : undefined);
     return { ...result, toolsUsed: [...new Set([...toolsUsed, ...result.toolsUsed])] };
   }

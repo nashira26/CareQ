@@ -132,14 +132,30 @@ interface Case {
   deadlineMs?: number;
 }
 
-/** Plays the same steps to both agents; returns both results and both call logs. */
-async function both(c: Case): Promise<{ current: AskResult; graph: AskResult; currentLog: string[]; graphLog: string[] }> {
+/** The "[ask] fallback ..." lines one agent writes while it answers (other console.warn lines pass through). */
+async function fallbackLines<T>(run: () => Promise<T>): Promise<[T, string[]]> {
+  const lines: string[] = [];
+  const warn = console.warn;
+  console.warn = (...args: unknown[]) => (String(args[0]).startsWith('[ask] fallback') ? lines.push(args.join(' ')) : warn(...args));
+  try {
+    return [await run(), lines];
+  } finally {
+    console.warn = warn;
+  }
+}
+
+/** Plays the same steps to both agents; returns both results, both call logs and both fallback log lines. */
+async function both(
+  c: Case
+): Promise<{ current: AskResult; graph: AskResult; currentLog: string[]; graphLog: string[]; currentFallbackLog: string[]; graphFallbackLog: string[] }> {
   const getApplications = c.apps ? async () => c.apps! : undefined;
   const currentLog: string[] = [];
-  const current = await runAskAgent(
-    { question: c.question, centreId: c.centreId, deps: deps(), getApplications },
-    createAskModel(PRIMARY, BACKUP, currentFake(structuredClone(c.steps), currentLog)),
-    c.deadlineMs
+  const [current, currentFallbackLog] = await fallbackLines(() =>
+    runAskAgent(
+      { question: c.question, centreId: c.centreId, deps: deps(), getApplications },
+      createAskModel(PRIMARY, BACKUP, currentFake(structuredClone(c.steps), currentLog)),
+      c.deadlineMs
+    )
   );
   const graphLog: string[] = [];
   const graphSteps = structuredClone(c.steps);
@@ -153,13 +169,15 @@ async function both(c: Case): Promise<{ current: AskResult; graph: AskResult; cu
       backup: { name: BACKUP, chat: graphFake(BACKUP, graphSteps, graphLog), timeoutMs: 30 },
     },
   };
-  const graph = await runAskGraph(c.question, run, undefined, c.deadlineMs);
-  return { current, graph, currentLog, graphLog };
+  const [graph, graphFallbackLog] = await fallbackLines(() => runAskGraph(c.question, run, undefined, c.deadlineMs));
+  return { current, graph, currentLog, graphLog, currentFallbackLog, graphFallbackLog };
 }
 
 const same = (r: Awaited<ReturnType<typeof both>>) => {
   assert.deepEqual(r.graph, r.current, 'same AskResult');
   assert.deepEqual(r.graphLog, r.currentLog, 'same model calls (model:tool mode)');
+  assert.deepEqual(r.graphFallbackLog, r.currentFallbackLog, 'same [ask] fallback log line');
+  assert.equal(r.graphFallbackLog.length, r.graph.aiMode === 'fallback' ? 1 : 0, 'one log line per fallback, none otherwise');
 };
 
 const Q_WITHDRAW = 'How much notice do I need to give to withdraw?';
@@ -231,6 +249,7 @@ test('no backup for a non-retryable error (400) -> fallback', async () => {
   assert.equal(r.graph.aiMode, 'fallback');
   assert.equal(r.graph.fallbackReason, 'error');
   assert.equal(r.graphLog.length, 1);
+  assert.deepEqual(r.graphFallbackLog, [`[ask] fallback error: HTTP 400 (${PRIMARY})`]);
 });
 
 test('the backup fails too -> fallback with the passages already found', async () => {
@@ -238,12 +257,26 @@ test('the backup fails too -> fallback with the passages already found', async (
   same(r);
   assert.equal(r.graph.aiMode, 'fallback');
   assert.ok(r.graph.answer.startsWith(FALLBACK_HEADING));
+  assert.deepEqual(r.graphFallbackLog, [`[ask] fallback error: HTTP 503 (${BACKUP})`]);
+});
+
+test('the backup is out of quota (429) after a timeout -> logged as HTTP 429 with the backup name', async () => {
+  const r = await both({ question: Q_WITHDRAW, centreId: JK, steps: [search('withdraw notice'), { fail: 'timeout' }, { fail: 429 }] });
+  same(r);
+  assert.deepEqual(r.graphFallbackLog, [`[ask] fallback error: HTTP 429 (${BACKUP})`]);
+});
+
+test('an answer that is not the JSON -> fallback logged as "unreadable answer"', async () => {
+  const r = await both({ question: Q_WITHDRAW, centreId: JK, steps: [search('withdraw notice'), { text: 'Two weeks, I think.' }] });
+  same(r);
+  assert.deepEqual(r.graphFallbackLog, ['[ask] fallback error: unreadable answer']);
 });
 
 test('15 s deadline (here 200 ms): a turn that never answers -> fallback "timeout"', async () => {
   const r = await both({ question: Q_WITHDRAW, centreId: JK, steps: [{ fail: 'hang' }], deadlineMs: 200 });
   same(r);
   assert.equal(r.graph.fallbackReason, 'timeout');
+  assert.deepEqual(r.graphFallbackLog, ['[ask] fallback timeout: timeout']);
 });
 
 test('r9 bug, in both: a tool call on the tools-NONE turn -> fallback passages, not the refusal', async () => {
@@ -252,6 +285,7 @@ test('r9 bug, in both: a tool call on the tools-NONE turn -> fallback passages, 
   assert.equal(r.graph.aiMode, 'fallback');
   assert.ok(r.graph.answer.startsWith(FALLBACK_HEADING));
   assert.deepEqual(r.graphLog, [`${PRIMARY}:auto`, `${PRIMARY}:auto`, `${PRIMARY}:none`]);
+  assert.deepEqual(r.graphFallbackLog, ['[ask] fallback error: tool limit']);
 });
 
 test('tool cap: 3 calls in one turn -> the 3rd gets "Tool limit reached" and is not counted as used', async () => {

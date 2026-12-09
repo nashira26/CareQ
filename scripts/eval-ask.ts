@@ -253,7 +253,18 @@ async function main() {
 
   const rows: Row[] = [];
   let asked = 0;
-  for (let run = FIRST_RUN; run <= LAST_RUN; run++) {
+  // --direct: a Gemini quota error (the agents' "[ask] fallback error: HTTP 429 ..." line) stops the eval
+  // after that question; what was asked so far is still graded and saved, and the exit code is 2
+  let quotaStop: string | null = null;
+  if (DIRECT) {
+    const warn = console.warn;
+    console.warn = (...a: unknown[]) => {
+      const line = a.map(String).join(' ');
+      if (/^\[ask\] fallback error: HTTP 429/.test(line)) quotaStop ??= line;
+      warn(...a);
+    };
+  }
+  runs: for (let run = FIRST_RUN; run <= LAST_RUN; run++) {
     for (const [i, q] of QUESTIONS.entries()) {
       // Two agents: alternate which goes first, so neither always gets the second (warmer) call
       const order = modes.length > 1 && (i + run) % 2 === 1 ? [...modes].reverse() : modes;
@@ -262,6 +273,10 @@ async function main() {
         process.stdout.write(`… run ${run} · ${mode} · ${q.id} ${q.question} (${q.as})\n`);
         const r = mode === 'http' ? await askHttp(q, cookie) : await askDirectly(agents[mode]!, conn!, q, direct!.applicationsFor);
         rows.push({ run, mode, q, status: r.status, data: r.data, pass: false });
+      }
+      if (quotaStop) {
+        console.log(`\nSTOPPED (Gemini quota): ${quotaStop} · after ${rows.length} answers`);
+        break runs;
       }
     }
   }
@@ -318,6 +333,10 @@ async function main() {
   const demoFailed = rows.filter((r) => r.q.set === 'demo' && !r.pass).length;
   const demoTotal = rows.filter((r) => r.q.set === 'demo').length;
   if (demoTotal) console.log(`\n${demoTotal - demoFailed}/${demoTotal} passed`);
+  if (quotaStop) {
+    console.log(`Stopped early on a Gemini quota error (exit 2): ${quotaStop}`);
+    process.exit(2);
+  }
   process.exit(demoFailed ? 1 : 0);
 }
 

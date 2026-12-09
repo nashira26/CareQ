@@ -7,7 +7,7 @@ import fs from 'fs';
 import type { Db } from 'mongodb';
 import { ApiError } from '@google/genai';
 import { MongoRepo } from './db';
-import type { AppFact, AskModelCall } from './askAgent';
+import { withAskModel, type AppFact, type AskModelCall } from './askAgent';
 import {
   MemoryQueryStore,
   MongoQueryStore,
@@ -75,13 +75,15 @@ export function createAskModel(primary: string, backup: string, callModel: CallM
       const timeout = Math.min(current === primary ? ASK_TURN_TIMEOUT_MS : GEMINI_FALLBACK_TIMEOUT_MS, remaining());
       return { response: await callModel('ask-careq', current, params, timeout), modelUsed: current };
     } catch (err) {
-      if (current !== primary || primary === backup || !isRetryable(err) || remaining() < 2000) throw err;
+      if (current !== primary || primary === backup || !isRetryable(err) || remaining() < 2000) throw withAskModel(err, current);
       console.warn(`[gemini] ask-careq: ${primary} failed (${err instanceof ApiError ? `HTTP ${err.status}` : 'timeout'}); retrying with ${backup}`);
       current = backup;
       // A search already returned passages: the backup answers from them (no new search), so it fits in the time left
       const hasPassages = params.contents.some((c) => c.parts?.some((p) => ((p.functionResponse?.response as any)?.result?.passages?.length ?? 0) > 0));
       const retry = hasPassages ? { ...params, config: { ...params.config, toolConfig: { functionCallingConfig: { mode: 'NONE' as any } } } } : params;
-      return { response: await callModel('ask-careq', current, retry, Math.min(GEMINI_FALLBACK_TIMEOUT_MS, remaining())), modelUsed: current };
+      const model = current;
+      const response = await callModel('ask-careq', model, retry, Math.min(GEMINI_FALLBACK_TIMEOUT_MS, remaining())).catch((e) => { throw withAskModel(e, model); });
+      return { response, modelUsed: model };
     }
   };
   return askModel;

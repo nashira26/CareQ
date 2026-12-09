@@ -13,7 +13,9 @@ import {
   MAX_TOOL_CALLS,
   NO_INFO,
   askCacheKey,
+  askFailureKind,
   checkSource,
+  withAskModel,
   finaliseAnswer,
   isCacheable,
   isPredictionQuestion,
@@ -535,4 +537,16 @@ test('"no information" after one search: the agent asks once for a second search
   const refused = await runAskAgent({ question: 'Do you offer swimming lessons?', centreId: JK, deps: keywordDeps([JK_WITHDRAW]) }, again.model);
   assert.equal(again.requests.length, 4);
   assert.equal(refused.answer, NO_INFO);
+});
+
+test('askFailureKind: the failure type only, never the error text (the [ask] fallback log line)', () => {
+  const quota = withAskModel(Object.assign(new Error('You exceeded your current quota ... Where am I on the waitlist?'), { status: 429 }), 'gemini-3.5-flash');
+  assert.equal(askFailureKind(quota, 'error'), 'HTTP 429 (gemini-3.5-flash)');
+  assert.equal(askFailureKind(Object.assign(new Error('x'), { status: 503 }), 'error'), 'HTTP 503');
+  assert.equal(askFailureKind(new Error('anything'), 'timeout'), 'timeout');
+  assert.equal(askFailureKind(new Error('Ask CareQ: tool call after the tool limit'), 'error'), 'tool limit');
+  assert.equal(askFailureKind(new Error('Ask CareQ: no answer after the tool limit'), 'error'), 'tool limit');
+  assert.equal(askFailureKind(new Error('Ask CareQ: the model did not return the answer JSON'), 'error'), 'unreadable answer');
+  assert.equal(askFailureKind(new TypeError('secret question text'), 'error'), 'TypeError');
+  for (const kind of [askFailureKind(quota, 'error'), askFailureKind(new TypeError('secret question text'), 'error')]) assert.ok(!/quota|waitlist|secret/.test(kind));
 });

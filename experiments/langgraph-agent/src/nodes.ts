@@ -15,8 +15,11 @@ import {
   TOOL_DECLARATIONS,
   WHEN_Q,
   answerQueueQuestion,
+  askFailureKind,
   askFallback,
   finaliseAnswer,
+  logAskFallback,
+  withAskModel,
   parseModelAnswer,
   passageForModel,
   retrieveForAsk,
@@ -44,6 +47,11 @@ const before = <T>(p: Promise<T>, until: number): Promise<T> => {
 };
 const reasonOf = (err: unknown): 'timeout' | 'error' =>
   err instanceof GraphTimeout || (err as Error)?.name === 'AbortError' || (err as Error)?.name === 'TimeoutError' || /timed? ?out|aborted/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error';
+/** Route to fallback, with the failure type for the log line (live askFailureKind). */
+const failed = (err: unknown) => {
+  const reason = reasonOf(err);
+  return { fallbackReason: reason, fallbackKind: askFailureKind(err, reason) };
+};
 
 /**
  * Same rule as server/geminiModels.isRetryable: our own turn timeout, or Gemini overloaded / rate
@@ -100,9 +108,9 @@ const callTurn = (slot: ModelSlot, toolChoice: 'auto' | 'none', messages: BaseMe
  */
 export async function agent(state: AskGraphState, config: LangGraphRunnableConfig): Promise<AskGraphUpdate> {
   const run = runOf(config);
-  if (state.turns >= MAX_TURNS) return { fallbackReason: 'error' }; // runAskAgent: "no answer after the tool limit"
+  if (state.turns >= MAX_TURNS) return { fallbackReason: 'error', fallbackKind: 'tool limit' }; // runAskAgent: "no answer after the tool limit"
   const remaining = () => state.deadline - Date.now();
-  if (remaining() <= 0) return { fallbackReason: 'timeout' };
+  if (remaining() <= 0) return { fallbackReason: 'timeout', fallbackKind: 'timeout' };
   const noMoreTools = state.toolCalls >= MAX_TOOL_CALLS;
   const mode = noMoreTools ? 'none' : 'auto';
   const { primary, backup } = run.models;
@@ -111,7 +119,7 @@ export async function agent(state: AskGraphState, config: LangGraphRunnableConfi
     const reply = await callTurn(slot, mode, state.messages, Math.min(slot.timeoutMs, remaining()), state.deadline);
     return { messages: [reply], modelUsed: slot.name, turns: 1 };
   } catch (err) {
-    if (state.currentModel !== 'primary' || primary.name === backup.name || !isRetryableGraphError(err) || remaining() < 2000) return { fallbackReason: reasonOf(err), turns: 1 };
+    if (state.currentModel !== 'primary' || primary.name === backup.name || !isRetryableGraphError(err) || remaining() < 2000) return { ...failed(withAskModel(err, slot.name)), turns: 1 };
     const status = (err as { status?: number })?.status;
     console.warn(`[gemini] ask-careq: ${primary.name} failed (${status ? `HTTP ${status}` : 'timeout'}); retrying with ${backup.name}`);
     const hasPassages = Object.keys(state.passages).length > 0;
@@ -119,7 +127,7 @@ export async function agent(state: AskGraphState, config: LangGraphRunnableConfi
       const reply = await callTurn(backup, hasPassages ? 'none' : mode, state.messages, Math.min(backup.timeoutMs, remaining()), state.deadline);
       return { messages: [reply], modelUsed: backup.name, currentModel: 'backup', turns: 1 };
     } catch (err2) {
-      return { fallbackReason: reasonOf(err2), currentModel: 'backup', turns: 1 };
+      return { ...failed(withAskModel(err2, backup.name)), currentModel: 'backup', turns: 1 };
     }
   }
 }
@@ -186,7 +194,7 @@ export async function tools(state: AskGraphState, config: LangGraphRunnableConfi
       messages.push(new ToolMessage({ tool_call_id: call.id ?? call.name, name: call.name, content: JSON.stringify(result) }));
     }
   } catch (err) {
-    return { ...update(), fallbackReason: reasonOf(err) };
+    return { ...update(), ...failed(err) };
   }
   return update();
 }
@@ -209,7 +217,9 @@ export const NUDGE_TEXT =
 export async function check(state: AskGraphState): Promise<AskGraphUpdate> {
   const last = state.messages.at(-1);
   const parsed = parseModelAnswer(AIMessage.isInstance(last) ? last.text : undefined);
-  if (parsed === null) return { fallbackReason: 'error' };
+  // A tool call on the tools-NONE turn (the r9 case) is logged as "tool limit", as runAskAgent does
+  const toolCallPastCap = state.toolCalls >= MAX_TOOL_CALLS && AIMessage.isInstance(last) && (last.tool_calls?.length ?? 0) > 0;
+  if (parsed === null) return { fallbackReason: 'error', fallbackKind: toolCallPastCap ? 'tool limit' : 'unreadable answer' };
   const q = state.question;
   const searches = state.toolCallNames.filter((n) => n === 'search_documents').length;
   if (!parsed.length && !state.nudged && searches === 1 && state.toolCalls < MAX_TOOL_CALLS && !POSITION_Q.test(q) && !WHEN_Q.test(q) && !AVAILABILITY_Q.test(q)) {
@@ -240,6 +250,8 @@ export async function fallback(state: AskGraphState, config: LangGraphRunnableCo
     : state.apps
     ? { passages: [], mode: state.retrievalMode, apps: state.apps }
     : undefined;
-  const result = await askFallback(contextOf(state, runOf(config)), state.fallbackReason ?? 'error', known);
+  const reason = state.fallbackReason ?? 'error';
+  logAskFallback(reason, state.fallbackKind ?? reason);
+  const result = await askFallback(contextOf(state, runOf(config)), reason, known);
   return { result: { ...result, toolsUsed: [...new Set([...state.toolsUsed, ...result.toolsUsed])] } };
 }
