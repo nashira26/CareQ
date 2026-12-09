@@ -26,16 +26,18 @@ The graph decides the order of the steps. The existing code decides what each st
 4. **Smaller differences in the request.** The tool schema is sent as `parameters` (an OpenAPI subset, with `additionalProperties` removed) instead of `parametersJsonSchema`. `stopSequences: []` is added. The system prompt is still sent separately as `systemInstruction`. Low risk for our two small schemas.
 5. **Hidden retries.** By default, LangChain retries a 429 up to 6 times with backoff, which would eat the 15 s budget and hide the switch to the backup model. The graph sets `maxRetries: 0` and uses the live rule: our timeout, HTTP 429 or 503 → retry once on the backup. The wrapper keeps Google's `.status` on the error, but renames rate-limit errors (`RateLimitQuotaExhaustedError` / `RateLimitCapacityError`).
 6. **The r9 bug exists in both versions.** When Gemini answers the last turn (tools off) with another tool call, both versions show the fallback passages instead of the refusal. The parity tests reproduce it; see README Next steps.
+7. **The backup model's free-tier quota is 20 requests a day** (2026-12-09). In run 1 of the comparison Gemini was slow: flash-lite timed out on most questions, so the backup (flash) was tried about 30 times. After about 20, every backup call returned HTTP 429, and both versions showed the non-AI fallback ("error"). Neither version logged why, so the quota watchdog (which only saw the primary's retry line) missed it. Both versions now log one line per fallback, the failure type only: `[ask] fallback error: HTTP 429 (gemini-3.5-flash)`, `timeout`, `tool limit` (the r9 case), `unreadable answer`, or the error's class name. `eval:ask --direct` stops at the first HTTP 429 line (exit 2). Run 1 is kept as `eval/raw/stage2-run1-gemini-slow.json` ("Gemini slow: 29 fallbacks") and is not used for the comparison ranges.
 
 ## Tests (no Gemini calls)
 
-`npm test` in this folder runs 19 tests that make no network calls, because `fetch` throws for the whole file. Each test plays the same scripted model replies to `runAskAgent`, through the real `createAskModel`, and to the graph. It then checks that both return the same `AskResult` and make the same sequence of model calls (model and tool mode). They cover:
+`npm test` in this folder runs 21 tests that make no network calls, because `fetch` throws for the whole file. Each test plays the same scripted model replies to `runAskAgent`, through the real `createAskModel`, and to the graph. It then checks that both return the same `AskResult`, make the same sequence of model calls (model and tool mode), and write the same `[ask] fallback` log line (one per fallback, none otherwise). They cover:
 - a plain answer;
 - the nudge, and that it happens only once;
 - no nudge for a "when will I…" question;
 - switching to the backup after a timeout, a 503 or a 429;
 - no backup on a 400;
-- the backup failing too;
+- the backup failing too, including out of quota (429);
+- an unreadable answer;
 - the 15 s deadline;
 - the r9 bug;
 - the tool cap;
@@ -44,7 +46,7 @@ The graph decides the order of the steps. The existing code decides what each st
 - `get_my_application`;
 - that the nudge text matches the live text word for word.
 
-I broke the backup's tools-off rule on purpose: 3 tests failed. With the nudge removed, 2 failed. So the tests do catch differences.
+I broke the backup's tools-off rule on purpose: 3 tests failed. With the nudge removed, 2 failed. With the live "tool limit" error removed, the r9 test failed. So the tests do catch differences.
 
 ## How to compare (after the quota reset)
 
@@ -53,6 +55,8 @@ npm install                       # once, in experiments/langgraph-agent
 npm test                          # parity tests, no Gemini
 # from the repo root:
 npm run eval:ask -- --direct=both --set=all --runs=3 --pace=12 --out=eval/raw/compare.json
+# or one run per command, with the same order alternation as --runs=3:
+npm run eval:ask -- --direct=both --set=all --first-run=2 --pace=12 --out=eval/raw/stage2-run2.json
 ```
 
 `--direct` calls both agents in-process, with the route's own inputs (`scripts/askDirect.ts`) and no answer cache. Each question goes to both versions, alternating which goes first. `--set=all` asks the 15 demo questions and the 22 from `eval/questions.json`; the 22 are graded exactly like `npm run eval` (`scripts/askGrading.ts`).
