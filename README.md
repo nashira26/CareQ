@@ -5,6 +5,8 @@ Team 38 – Coalesce · 3rd place, WAI Canada Hackathon 2026
 
 CareQ helps parents **find** licensed centres, **apply** with applications prepared to each centre's requirements, **track** status and queue positions reported by centres, manage **offers**, and **communicate** with centres. A lightweight centre view shows the other side of the process. People approve every application and message; the AI never decides who gets a space.
 
+LangGraph comparison: [experiments/langgraph-agent/](experiments/langgraph-agent/)
+
 ## What it does
 
 **Parents:** find licensed centres on a map, apply with a checklist built from each centre's policy, track status and queue position (as reported by the centre), accept an offer and withdraw the rest, and message centres.
