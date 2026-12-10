@@ -19,6 +19,8 @@
  *   --runs=3                repeat the whole set
  *   --out=file.json         save every row (question, version, run, full response)
  *   --only=d6,r1            only these question ids (demo d1-d15, main as in eval/questions.json)
+ *   --slow-stop=3/12        stop if a version has more than 3 fallbacks in a run's first 12 questions
+ *                           (Gemini slow); what was asked is graded and saved, exit code 3
  *
  *   npm run eval:ask -- --direct=both --set=all --runs=3 --pace=8 --out=eval/raw/compare.json
  */
@@ -43,6 +45,8 @@ const FIRST_RUN = Math.max(1, Number(opt('first-run') ?? 1));
 const LAST_RUN = FIRST_RUN + RUNS - 1;
 const OUT = opt('out');
 const ONLY = opt('only')?.split(',');
+const SLOW_STOP = opt('slow-stop')?.split('/').map(Number) as [number, number] | undefined;
+if (SLOW_STOP && !(SLOW_STOP.length === 2 && SLOW_STOP.every((n) => Number.isInteger(n) && n > 0))) throw new Error('--slow-stop must look like 3/12');
 const PRIYA = 'priya@example.ca';
 const NO_INFO = "I don't have that information; please contact the centre or use Help.";
 const PROVINCIAL_LABEL = 'General Ontario rule; check with the centre.';
@@ -256,6 +260,7 @@ async function main() {
   // --direct: a Gemini quota error (the agents' "[ask] fallback error: HTTP 429 ..." line) stops the eval
   // after that question; what was asked so far is still graded and saved, and the exit code is 2
   let quotaStop: string | null = null;
+  let slowStop: string | null = null;
   if (DIRECT) {
     const warn = console.warn;
     console.warn = (...a: unknown[]) => {
@@ -277,6 +282,14 @@ async function main() {
       if (quotaStop) {
         console.log(`\nSTOPPED (Gemini quota): ${quotaStop} · after ${rows.length} answers`);
         break runs;
+      }
+      if (SLOW_STOP && i < SLOW_STOP[1]) {
+        const slow = order.find((mode) => rows.filter((r) => r.run === run && r.mode === mode && r.data.aiMode === 'fallback').length > SLOW_STOP[0]);
+        if (slow) {
+          slowStop = `${slow} had more than ${SLOW_STOP[0]} fallbacks in run ${run}'s first ${i + 1} questions`;
+          console.log(`\nSTOPPED (Gemini slow): ${slowStop} · after ${rows.length} answers`);
+          break runs;
+        }
       }
     }
   }
@@ -325,7 +338,7 @@ async function main() {
   }
 
   if (OUT) {
-    fs.writeFileSync(OUT, JSON.stringify({ date: new Date().toISOString(), set: SET, modes, runs: RUNS, firstRun: FIRST_RUN, paceSeconds: PACE_MS / 1000, rows: rows.map((r) => ({ run: r.run, mode: r.mode, id: r.q.id, question: r.q.question, as: r.q.as, centreId: r.q.centreId, status: r.status, pass: r.pass, data: r.data })) }, null, 2));
+    fs.writeFileSync(OUT, JSON.stringify({ date: new Date().toISOString(), ...(slowStop ? { label: 'Gemini slow', stopped: slowStop } : {}), ...(quotaStop ? { stopped: quotaStop } : {}), set: SET, modes, runs: RUNS, firstRun: FIRST_RUN, paceSeconds: PACE_MS / 1000, rows: rows.map((r) => ({ run: r.run, mode: r.mode, id: r.q.id, question: r.q.question, as: r.q.as, centreId: r.q.centreId, status: r.status, pass: r.pass, data: r.data })) }, null, 2));
     console.log(`\nSaved ${rows.length} rows to ${OUT}`);
   }
   await closeGradingMongo();
@@ -336,6 +349,10 @@ async function main() {
   if (quotaStop) {
     console.log(`Stopped early on a Gemini quota error (exit 2): ${quotaStop}`);
     process.exit(2);
+  }
+  if (slowStop) {
+    console.log(`Stopped early, Gemini slow (exit 3): ${slowStop}`);
+    process.exit(3);
   }
   process.exit(demoFailed ? 1 : 0);
 }
