@@ -14,10 +14,10 @@ import { sanitizePrepareInput, finalizePrepared, prepareFallback } from './src/l
 import type { Area, FsaCentroids } from './src/lib/rankCentres';
 import { createDataApi } from './server/api';
 import { connectMongo, ensureIndexes, isEmpty, reseed, mongo, pingMongo, MongoRepo } from './server/db';
-import { AskCache, AskUser, askCacheKey, runAskAgent } from './server/askAgent';
+import { AskCache, AskUser, askCacheKey } from './server/askAgent';
 import { RetrieverDeps, StoredChunk, documentCentreIds, geminiQueryEmbedder, UPLOADED_CHUNKS } from './server/retrieval';
 import { GEMINI_FALLBACK_TIMEOUT_MS, GeminiParams, GeminiTimeoutError, createCallModel, isRetryable, modelsFor } from './server/geminiModels';
-import { buildRetrieverDeps, createAskModel, parentApplicationsLookup } from './server/askWiring';
+import { askAgentName, askOnce, buildRetrieverDeps, parentApplicationsLookup } from './server/askWiring';
 import { appDbName, policyDbName } from './server/dbNames';
 import { actorOf, type AccountRecord } from './src/lib/world';
 import type { Centre } from './src/data/mockData';
@@ -891,7 +891,10 @@ If it is respectful, calm, neutral, professional, or standard:
     }
   });
 
-  // API 5: Ask CareQ, an agent with two tools (search_documents, get_my_application); see server/askAgent.ts
+  // API 5: Ask CareQ, an agent with two tools (search_documents, get_my_application). The orchestrator is
+  // ASK_AGENT: langgraph (default, server/askGraph/) or custom (the hand-built loop in server/askAgent.ts)
+  const ASK_AGENT = askAgentName();
+  console.log(`[ask-careq] orchestrator: ${ASK_AGENT}`);
   const askCache = new AskCache();
   let retrieverDeps: { db: unknown; deps: RetrieverDeps } | null = null;
   const embed = process.env.GEMINI_API_KEY ? geminiQueryEmbedder(ai) : undefined;
@@ -931,13 +934,10 @@ If it is respectful, calm, neutral, professional, or standard:
     }
 
     // One model pair per request: the endpoint's first model, and its backup from then on if that fails
-    const { primary, backup } = modelsFor('ask-careq');
-    const askModel = createAskModel(primary, backup, callModel);
-
     const started = Date.now();
-    const result = await runAskAgent({ question: question.trim().slice(0, 500), centreId, deps: getRetrieverDeps(), getApplications }, askModel);
+    const result = await askOnce(ASK_AGENT, getRetrieverDeps(), callModel)(question, centreId, getApplications);
     console.log(
-      `[ask-careq] ${result.aiMode}${result.modelUsed ? ` (${result.modelUsed})` : ''} in ${Date.now() - started}ms · tools ${result.toolsUsed.join(',') || '-'} · ${result.retrievalMode} · ${result.citations.length} citation(s)`
+      `[ask-careq] ${ASK_AGENT} · ${result.aiMode}${result.modelUsed ? ` (${result.modelUsed})` : ''} in ${Date.now() - started}ms · tools ${result.toolsUsed.join(',') || '-'} · ${result.retrievalMode} · ${result.citations.length} citation(s)`
     );
     askCache.set(cacheKey, question, result);
     return res.json({ success: true, ...result });

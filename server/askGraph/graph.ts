@@ -1,5 +1,5 @@
 /**
- * Ask CareQ as a LangGraph graph (experiment, not deployed):
+ * Ask CareQ as a LangGraph graph: the default orchestrator (ASK_AGENT=langgraph, see server/askWiring.ts):
  *
  *   START -> classify --(result: refusal or own application)--> END
  *                     \--(null)--> agent --(tool calls, under the cap of 2)--> tools --> agent
@@ -12,9 +12,14 @@
  */
 import { END, START, StateGraph } from '@langchain/langgraph';
 import { HumanMessage } from '@langchain/core/messages';
-import { ASK_DEADLINE_MS, type AskResult } from './live';
+import { ASK_DEADLINE_MS, type AskResult } from './shared';
 import { agent, check, classify, fallback, pendingCalls, tools } from './nodes';
 import { AskState, type AskGraphState, type AskRun } from './state';
+
+// LangSmith tracing stays off whatever the environment says: questions and passages go to Gemini only.
+// LangChain turns tracing on only when one of these is exactly "true" (@langchain/core utils/callbacks).
+export const TRACING_ENV_VARS = ['LANGSMITH_TRACING_V2', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING'] as const;
+for (const name of TRACING_ENV_VARS) process.env[name] = 'false';
 
 /** After classify: a rule already answered (refusal or the parent's own application), or go on. */
 const afterClassify = (s: AskGraphState) => (s.result ? END : 'agent');

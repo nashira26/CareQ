@@ -7,8 +7,8 @@
  */
 import { Annotation } from '@langchain/langgraph';
 import type { BaseMessage } from '@langchain/core/messages';
-import type { AppFact, AskPassage, AskResult, RetrievalMode } from '../../../server/askAgent';
-import type { RetrieverDeps } from '../../../server/retrieval';
+import type { AppFact, AskPassage, AskResult, RetrievalMode } from '../askAgent';
+import type { RetrieverDeps } from '../retrieval';
 
 const replace = <T>(fallback: () => T) => Annotation<T>({ reducer: (_old, next) => next, default: fallback });
 
@@ -54,7 +54,7 @@ export interface AskRun {
   centreId?: string;
   deps: RetrieverDeps;
   /** Present only for a signed-in parent on a centre page. */
-  getApplications?: () => Promise<import('../../../server/askAgent').AppFact[]>;
+  getApplications?: () => Promise<import('../askAgent').AppFact[]>;
   /** First model and backup, as modelsFor('ask-careq') gives them (flash-lite, then flash). */
   models: { primary: ModelSlot; backup: ModelSlot };
 }

@@ -1,5 +1,7 @@
 # LangGraph Ask CareQ (experiment)
 
+> **Update (2026-12-13):** LangGraph is now Ask CareQ's default orchestrator. The code lives in [`server/askGraph/`](../../server/askGraph/), and the parity tests run with `npm test`. Set `ASK_AGENT=custom` to use the hand-built loop instead. This page is kept as the record of the comparison below; the text describes the app as it was then.
+
 Ask CareQ's agent loop, rebuilt in [LangGraph.js](https://langchain-ai.github.io/langgraphjs/) and compared with the hand-built loop the app uses. Both versions reuse the same CareQ code for everything that matters: the document search, the queue and prediction rule checks, the quote check that drops any sentence whose quote isn't word for word in the handbook, and the no-AI fallback. Only the loop around them differs.
 
 The live app keeps the hand-built loop (`runAskAgent` in `server/askAgent.ts`); this version is not deployed. LangSmith tracing is disabled; no data is sent outside the app other than the Gemini requests both versions make.
@@ -46,4 +48,7 @@ LangGraph makes the steps and the routing between them explicit: each step is a 
 
 ## Running it
 
-This folder has its own `package.json`: run `npm install` here, then `npm test` (parity tests with scripted replies, no Gemini calls).
+This folder no longer has its own `package.json`: the code and the parity tests live in `server/askGraph/` and run from the repo root.
+
+- `npm test` runs the parity tests (`server/askGraph/parity.test.ts`: scripted replies, no Gemini calls) with the rest of the app's tests.
+- `node --import tsx scripts/ask-graph-one.ts "<question>" --centre=<id>` shows one question going through the graph node by node.

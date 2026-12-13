@@ -1,13 +1,13 @@
 /**
  * One question through the LangGraph version, printing each node as it runs:
  *
- *   node --import tsx experiments/langgraph-agent/run-one.ts "How much notice do I need to give to withdraw?" --centre=on-00576
- *   node --import tsx experiments/langgraph-agent/run-one.ts "Where am I on the list?" --centre=on-00576 --as=priya@example.ca
+ *   node --import tsx scripts/ask-graph-one.ts "How much notice do I need to give to withdraw?" --centre=on-00576
+ *   node --import tsx scripts/ask-graph-one.ts "Where am I on the list?" --centre=on-00576 --as=priya@example.ca
  */
 import 'dotenv/config';
-import { runAskGraph } from './src/graph';
-import { askRun } from './src/runner';
-import { applicationsFor, connectDirect } from '../../scripts/askDirect';
+import { runAskGraph } from '../server/askGraph/graph';
+import { askRun } from '../server/askGraph/runner';
+import { applicationsFor, connectDirect } from './askDirect';
 
 const args = process.argv.slice(2);
 const question = args.find((a) => !a.startsWith('--'));

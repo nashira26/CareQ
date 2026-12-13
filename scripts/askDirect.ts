@@ -1,28 +1,25 @@
 /**
  * Ask CareQ called in-process, without HTTP, for a fair comparison (npm run eval:ask -- --direct=…).
- * Both versions get exactly what /api/ask-careq gives runAskAgent: the same retriever
- * (buildRetrieverDeps), the same parent lookup (parentApplicationsLookup), the same models
+ * Both versions get exactly what /api/ask-careq gives them (server/askWiring.askOnce): the same
+ * retriever (buildRetrieverDeps), the same parent lookup (parentApplicationsLookup), the same models
  * (modelsFor('ask-careq')), the same 15 s budget, and no answer cache (the cache lives in the route).
  *
- *   current   -> runAskAgent + createAskModel (main model, backup once), as the live route
- *   langgraph -> experiments/langgraph-agent (needs `npm install` in that folder; loaded only when asked for)
+ *   current   -> the hand-built loop, as the route with ASK_AGENT=custom
+ *   langgraph -> server/askGraph/, as the route with ASK_AGENT=langgraph (the default)
  */
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { MongoClient, type Db } from 'mongodb';
 import { GoogleGenAI } from '@google/genai';
 import { appDbName, policyDbName } from '../server/dbNames';
 import { MongoRepo } from '../server/db';
 import { geminiQueryEmbedder, type RetrieverDeps } from '../server/retrieval';
-import { buildRetrieverDeps, createAskModel, parentApplicationsLookup } from '../server/askWiring';
-import { CallModel, createCallModel, modelsFor } from '../server/geminiModels';
-import { runAskAgent, type AppFact, type AskResult } from '../server/askAgent';
+import { askOnce, buildRetrieverDeps, parentApplicationsLookup, type AskOnce } from '../server/askWiring';
+import { CallModel, createCallModel } from '../server/geminiModels';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
 export type AgentName = 'current' | 'langgraph';
-/** One question to one agent; getApplications is built by the caller, the same for both agents. */
-export type AskOnce = (question: string, centreId: string | undefined, getApplications: (() => Promise<AppFact[]>) | undefined) => Promise<AskResult>;
+export type { AskOnce };
 
 export interface DirectConnection {
   client: MongoClient;
@@ -52,23 +49,13 @@ export async function applicationsFor(db: Db, centreId: string | undefined, pare
   return parentApplicationsLookup(db, account.id, centreId);
 }
 
-/** The live agent, called exactly as /api/ask-careq calls it (a fresh model pair per question). */
-export const currentAgent =
-  (deps: RetrieverDeps, callModel: CallModel): AskOnce =>
-  (question, centreId, getApplications) => {
-    const { primary, backup } = modelsFor('ask-careq');
-    return runAskAgent({ question: question.trim().slice(0, 500), centreId, deps, getApplications }, createAskModel(primary, backup, callModel));
-  };
+/** The hand-built loop, called exactly as /api/ask-careq calls it with ASK_AGENT=custom. */
+export const currentAgent = (deps: RetrieverDeps, callModel: CallModel): AskOnce => askOnce('custom', deps, callModel);
 
-/** Both agents for one connection. The LangGraph one is imported only when asked for. */
+/** Both agents for one connection. */
 export async function agentsFor(conn: DirectConnection, names: AgentName[]): Promise<Partial<Record<AgentName, AskOnce>>> {
   const agents: Partial<Record<AgentName, AskOnce>> = {};
   if (names.includes('current')) agents.current = currentAgent(conn.deps, createCallModel(conn.ai));
-  if (names.includes('langgraph')) {
-    // A variable path: the root type check (which excludes experiments/) doesn't follow it
-    const file = pathToFileURL(path.join(ROOT, 'experiments', 'langgraph-agent', 'src', 'runner.ts')).href;
-    const { graphAgent } = (await import(file)) as { graphAgent: (deps: RetrieverDeps) => AskOnce };
-    agents.langgraph = graphAgent(conn.deps);
-  }
+  if (names.includes('langgraph')) agents.langgraph = askOnce('langgraph', conn.deps, createCallModel(conn.ai));
   return agents;
 }

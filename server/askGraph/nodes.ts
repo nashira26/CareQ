@@ -1,5 +1,5 @@
 /**
- * The graph's nodes. Each one is a thin shell around the live functions in server/askAgent.ts:
+ * The graph's nodes. Each one is a thin shell around the shared functions in server/askAgent.ts:
  * the graph decides the ORDER of steps, the existing code decides what each step does.
  */
 import type { LangGraphRunnableConfig } from '@langchain/langgraph';
@@ -15,6 +15,7 @@ import {
   TOOL_DECLARATIONS,
   WHEN_Q,
   answerQueueQuestion,
+  askDebug,
   askFailureKind,
   askFallback,
   finaliseAnswer,
@@ -23,7 +24,8 @@ import {
   parseModelAnswer,
   passageForModel,
   retrieveForAsk,
-} from './live';
+  short,
+} from './shared';
 import type { AskGraphState, AskGraphUpdate, AskRun, ModelSlot } from './state';
 
 /** The run config the server set for this question (centre, retriever, application lookup, models). */
@@ -175,7 +177,9 @@ export async function tools(state: AskGraphState, config: LangGraphRunnableConfi
         toolsUsed.push(call.name); // runAskAgent counts a tool as used only when it runs
         if (call.name === 'search_documents') {
           const query = typeof call.args?.query === 'string' && call.args.query.trim() ? call.args.query.slice(0, 300) : state.question;
+          askDebug(`search_documents("${query}") centre ${run.centreId ?? '-'}`);
           const r = await before(retrieveForAsk(query, run.centreId, run.deps), state.deadline);
+          askDebug(`  -> ${r.mode}: ${r.passages.map((p) => p.chunkId).join(', ') || 'no passages'}`);
           if (mode === 'none' || r.mode === 'keyword') mode = r.mode;
           notice = notice ?? r.notice;
           for (const p of r.passages) passages[p.chunkId] = p;
@@ -216,13 +220,17 @@ export const NUDGE_TEXT =
  */
 export async function check(state: AskGraphState): Promise<AskGraphUpdate> {
   const last = state.messages.at(-1);
-  const parsed = parseModelAnswer(AIMessage.isInstance(last) ? last.text : undefined);
+  const text = AIMessage.isInstance(last) ? last.text : undefined;
+  const parsed = parseModelAnswer(text);
+  askDebug(`model ${state.modelUsed} answer:`, parsed === null ? `unparseable: ${short(text ?? '', 300)}` : parsed.length ? '' : 'noInformation');
+  for (const ms of parsed ?? []) askDebug(`  sentence: ${short(ms.text)} · sources ${JSON.stringify(ms.sources ?? [])}`);
   // A tool call on the tools-NONE turn (the r9 case) is logged as "tool limit", as runAskAgent does
   const toolCallPastCap = state.toolCalls >= MAX_TOOL_CALLS && AIMessage.isInstance(last) && (last.tool_calls?.length ?? 0) > 0;
   if (parsed === null) return { fallbackReason: 'error', fallbackKind: toolCallPastCap ? 'tool limit' : 'unreadable answer' };
   const q = state.question;
   const searches = state.toolCallNames.filter((n) => n === 'search_documents').length;
   if (!parsed.length && !state.nudged && searches === 1 && state.toolCalls < MAX_TOOL_CALLS && !POSITION_Q.test(q) && !WHEN_Q.test(q) && !AVAILABILITY_Q.test(q)) {
+    askDebug('nudge: asking for a second search with other words');
     return { nudged: true, messages: [new HumanMessage(NUDGE_TEXT)] };
   }
   const passages = new Map<string, AskPassage>(Object.entries(state.passages));

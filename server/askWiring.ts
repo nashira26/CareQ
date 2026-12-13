@@ -7,7 +7,7 @@ import fs from 'fs';
 import type { Db } from 'mongodb';
 import { ApiError } from '@google/genai';
 import { MongoRepo } from './db';
-import { withAskModel, type AppFact, type AskModelCall } from './askAgent';
+import { runAskAgent, withAskModel, type AppFact, type AskModelCall, type AskResult } from './askAgent';
 import {
   MemoryQueryStore,
   MongoQueryStore,
@@ -19,7 +19,8 @@ import {
   mongoChunkSource,
   withUploads,
 } from './retrieval';
-import { ASK_TURN_TIMEOUT_MS, CallModel, GEMINI_FALLBACK_TIMEOUT_MS, isRetryable } from './geminiModels';
+import { ASK_TURN_TIMEOUT_MS, CallModel, GEMINI_FALLBACK_TIMEOUT_MS, isRetryable, modelsFor } from './geminiModels';
+import { graphAgent } from './askGraph/runner';
 
 /**
  * The retriever: MongoDB (published index in policyDb, a centre's own uploads in db) or, without
@@ -87,4 +88,30 @@ export function createAskModel(primary: string, backup: string, callModel: CallM
     }
   };
   return askModel;
+}
+
+/**
+ * Which orchestrator runs Ask CareQ: ASK_AGENT=langgraph (default, server/askGraph/) or custom (the
+ * hand-built loop, runAskAgent). Both share the retrieval, rule checks, quote check and fallback.
+ * An unknown value is logged and ignored, so a typo can't stop the server.
+ */
+export type AskAgentName = 'langgraph' | 'custom';
+export function askAgentName(value = process.env.ASK_AGENT): AskAgentName {
+  const v = value?.trim().toLowerCase();
+  if (!v || v === 'langgraph') return 'langgraph';
+  if (v === 'custom') return 'custom';
+  console.warn(`[ask-careq] unknown ASK_AGENT="${value}"; using langgraph (valid: langgraph, custom)`);
+  return 'langgraph';
+}
+
+/** One question to one agent; getApplications is built by the caller (only for a signed-in parent on a centre page). */
+export type AskOnce = (question: string, centreId: string | undefined, getApplications: (() => Promise<AppFact[]>) | undefined) => Promise<AskResult>;
+
+/** The chosen orchestrator, called the same way by /api/ask-careq and the evals. A fresh model pair per question. */
+export function askOnce(name: AskAgentName, deps: RetrieverDeps, callModel: CallModel): AskOnce {
+  if (name === 'langgraph') return graphAgent(deps);
+  return (question, centreId, getApplications) => {
+    const { primary, backup } = modelsFor('ask-careq');
+    return runAskAgent({ question: question.trim().slice(0, 500), centreId, deps, getApplications }, createAskModel(primary, backup, callModel));
+  };
 }

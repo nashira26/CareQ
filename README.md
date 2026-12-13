@@ -5,7 +5,7 @@ Team 38 – Coalesce · 3rd place, WAI Canada Hackathon 2026
 
 CareQ helps parents **find** licensed centres, **apply** with applications prepared to each centre's requirements, **track** status and queue positions reported by centres, manage **offers**, and **communicate** with centres. A lightweight centre view shows the other side of the process. People approve every application and message; the AI never decides who gets a space.
 
-LangGraph comparison: [experiments/langgraph-agent/](experiments/langgraph-agent/)
+LangGraph comparison (why Ask CareQ now runs on LangGraph): [experiments/langgraph-agent/](experiments/langgraph-agent/)
 
 ## What it does
 
@@ -19,7 +19,7 @@ LangGraph comparison: [experiments/langgraph-agent/](experiments/langgraph-agent
 flowchart LR
   P[Parent / centre portals<br/>React] -->|REST API, session cookie| S[Express server<br/>access rules, validation, rate limits]
   S --> DB[(MongoDB Atlas<br/>app data)]
-  S --> AG[Ask CareQ agent]
+  S --> AG[Ask CareQ agent<br/>LangGraph]
   AG -->|search_documents| VS[(Atlas Vector Search<br/>handbook passages)]
   AG -->|get_my_application| DB
   AG <-->|function calling| G[Gemini API]
@@ -30,7 +30,7 @@ flowchart LR
 ```
 
 - **Search ranking is plain code, not AI** (`src/lib/rankCentres.ts`): distance 50, age/program fit 30, languages and checkable extras 20. Demo centres get no bonus.
-- **Ask CareQ** (`server/askAgent.ts`) is a Gemini function-calling agent with exactly two tools: `search_documents` (published handbooks, the Ontario licensing manual and the Help FAQ) and `get_my_application` (a signed-in parent's own application). The server, not the model, decides which centre's documents are searched. At most 2 tool calls and 15 s per question.
+- **Ask CareQ** is a Gemini function-calling agent with exactly two tools: `search_documents` (published handbooks, the Ontario licensing manual and the Help FAQ) and `get_my_application` (a signed-in parent's own application). The server, not the model, decides which centre's documents are searched. At most 2 tool calls and 15 s per question. **LangGraph is the default orchestrator** (`server/askGraph/`); `ASK_AGENT=custom` selects the hand-built loop (`server/askAgent.ts`) instead. Both use the same retrieval, rule checks, quote check and fallback, and parity tests check they give the same answers.
 - **Guardrails live in code:** questions about positions, waits and predictions are answered or refused by a rule before reaching Gemini; every fact carries a citation, and the server drops any sentence whose quote it can't find word for word in the retrieved passage.
 - **Ingestion** turns the handbooks and a 283-page provincial licensing manual into ~800–1,200-character passages split by section heading, embedded with Gemini and stored for vector search.
 - **If Gemini is unavailable,** every AI feature falls back to a basic non-AI version.
@@ -125,7 +125,7 @@ The Claude Desktop configuration is in [docs/DETAILS.md](docs/DETAILS.md#connect
 ## Project structure
 
 - `server.ts`: Express server, Gemini endpoints, health, production static serving
-- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), the Ask CareQ agent (`askAgent.ts`), ingestion (`ingest.ts`), the MCP server (`mcpServer.ts`)
+- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), ingestion (`ingest.ts`), the MCP server (`mcpServer.ts`)
 - `src/lib/service.ts`, `src/lib/access.ts`: everything users can do and who may do it (shared by the server and local mode)
 - `src/lib/rankCentres.ts`: centre search ranking
 - `src/components/ParentView/`, `src/components/CentreView/`: the two portals

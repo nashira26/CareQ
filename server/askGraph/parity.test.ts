@@ -1,10 +1,10 @@
 /**
- * Parity: the same scripted model replies, played to the live runAskAgent (through the real
+ * Parity: the same scripted model replies, played to the hand-built runAskAgent (through the real
  * createAskModel, with a fake callModel) and to the LangGraph version (fake chat models), must give
  * the same AskResult and the same sequence of model calls (model + tool mode). No Gemini calls:
  * retrieval is the live retrieveForAsk over an in-memory keyword index (no embedder).
  *
- *   npm test        (in experiments/langgraph-agent)
+ *   npm test        (runs with the other server tests)
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,13 +12,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AIMessage } from '@langchain/core/messages';
 import { ApiError } from '@google/genai';
-import { AppFact, AskResult, FALLBACK_HEADING, NO_INFO, runAskAgent } from '../../../server/askAgent';
-import { MemoryQueryStore, RetrieverDeps, StoredChunk, memoryChunkSource } from '../../../server/retrieval';
-import { createAskModel } from '../../../server/askWiring';
-import { CallModel, GeminiTimeoutError } from '../../../server/geminiModels';
-import { runAskGraph } from '../src/graph';
-import { NUDGE_TEXT } from '../src/nodes';
-import type { AskRun, ChatLike } from '../src/state';
+import { AppFact, AskResult, FALLBACK_HEADING, NO_INFO, runAskAgent } from '../askAgent';
+import { MemoryQueryStore, RetrieverDeps, StoredChunk, memoryChunkSource } from '../retrieval';
+import { createAskModel } from '../askWiring';
+import { CallModel, GeminiTimeoutError } from '../geminiModels';
+import { runAskGraph } from './graph';
+import { NUDGE_TEXT } from './nodes';
+import type { AskRun, ChatLike } from './state';
 
 // No network in these tests: any Gemini or embedding call would fail loudly
 globalThis.fetch = (async (input: unknown) => {
@@ -91,7 +91,7 @@ const NOINFO: Step = { text: '{"noInformation": true}' };
 const PRIMARY = 'flash-lite';
 const BACKUP = 'flash';
 
-/** The live agent's model calls, through the real createAskModel (main model, backup once). */
+/** The hand-built loop's model calls, through the real createAskModel (main model, backup once). */
 function currentFake(steps: Step[], log: string[]): CallModel {
   return async (_label, model, params) => {
     log.push(`${model}:${String(params.config?.toolConfig?.functionCallingConfig?.mode).toLowerCase()}`);
@@ -336,10 +336,10 @@ test('get_my_application through the model: fromApplication -> the server-writte
   assert.doesNotMatch(r.graph.answer, /#1/);
 });
 
-test('the eval runners (scripts/askDirect.currentAgent, src/runner.graphAgent) use the route\'s models and agree', async () => {
-  const { currentAgent } = await import('../../../scripts/askDirect');
-  const { graphAgent } = await import('../src/runner');
-  const { modelsFor } = await import('../../../server/geminiModels');
+test('the eval runners (scripts/askDirect.currentAgent, server/askGraph/runner.graphAgent) use the route\'s models and agree', async () => {
+  const { currentAgent } = await import('../../scripts/askDirect');
+  const { graphAgent } = await import('./runner');
+  const { modelsFor } = await import('../geminiModels');
   const { primary } = modelsFor('ask-careq');
   const steps: Step[] = [search('withdraw notice'), answer('You need to give two weeks written notice.', JK_WITHDRAW.chunkId, QUOTE)];
   const currentLog: string[] = [];
@@ -353,6 +353,6 @@ test('the eval runners (scripts/askDirect.currentAgent, src/runner.graphAgent) u
 });
 
 test("the graph's nudge text is runAskAgent's, word for word", () => {
-  const source = fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', '..', 'server', 'askAgent.ts'), 'utf8');
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'askAgent.ts'), 'utf8');
   assert.ok(source.includes(`text: '${NUDGE_TEXT}'`), 'NUDGE_TEXT must match the message in server/askAgent.ts');
 });

@@ -60,10 +60,10 @@ export const PROVINCIAL_MIN_SCORE = 0.85;
 export const OPERATOR_KEYWORD_SLOTS = 2;
 
 /** ASK_DEBUG=1: log retrieval scores, the model's raw sentences/quotes and why each source was dropped. */
-const askDebug = (...args: unknown[]) => {
+export const askDebug = (...args: unknown[]) => {
   if (process.env.ASK_DEBUG === '1') console.log('[ask-debug]', ...args);
 };
-const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s);
+export const short = (s: string, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 // ---------------- Types ----------------
 

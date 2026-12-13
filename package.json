@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "import:ontario": "tsx scripts/import-ontario-data.ts",
-    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts",
+    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts server/askGraph/*.test.ts",
     "seed": "tsx scripts/seed.ts",
     "reset": "tsx scripts/reset.ts",
     "build:index": "tsx scripts/build-index.ts",
@@ -24,6 +24,9 @@
   },
   "dependencies": {
     "@google/genai": "^2.32.0",
+    "@langchain/core": "1.5.2",
+    "@langchain/google-genai": "2.3.8",
+    "@langchain/langgraph": "1.7.7",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",

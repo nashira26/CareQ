@@ -13,8 +13,8 @@
  *                           exactly like npm run eval (scripts/askGrading.ts) · all: both (37)
  *   --direct=current|langgraph|both
  *                           no HTTP: call the agent in-process with the route's own inputs
- *                           (scripts/askDirect.ts): current = runAskAgent, langgraph = the experiment in
- *                           experiments/langgraph-agent. No answer cache. "both" asks each question to both,
+ *                           (scripts/askDirect.ts): current = the hand-built loop (ASK_AGENT=custom),
+ *                           langgraph = server/askGraph/ (the default). No answer cache. "both" asks each question to both,
  *                           alternating which goes first
  *   --runs=3                repeat the whole set
  *   --out=file.json         save every row (question, version, run, full response)
