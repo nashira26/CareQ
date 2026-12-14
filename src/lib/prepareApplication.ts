@@ -14,7 +14,8 @@
  *  - missingItems is recomputed from the checklist and fields; the note is capped at 80 words.
  */
 
-import { DUE_LATER_LABEL, canBeNotApplicable } from './checklist';
+import { DUE_LATER_LABEL, canBeNotApplicable, requirementState } from './checklist';
+import type { Application, Centre, ParentProfile } from '../data/mockData';
 
 export type FieldSource = 'family profile' | 'parent to provide';
 /** "not applicable" and "due later" are set by rules only (from the parent's own checklist and the centre's settings). */
@@ -119,6 +120,37 @@ export function sanitizePrepareInput(raw: unknown): PrepareInput | null {
     notApplicable: listOf(r.notApplicable, canBeNotApplicable),
     dueLater: listOf(r.dueLater),
   };
+}
+
+/**
+ * Only these fields are sent to the server (no email, no date of birth). Used by the Apply tab, and by the
+ * server to rebuild the input for a LangGraph rewrite (the input is never saved with the run).
+ */
+export function buildPrepareInput(app: Application, centre: Centre, profile: Pick<ParentProfile, 'name'>): PrepareInput {
+  // Items the parent already settled, by the same rule as the Apply tab (src/lib/checklist.ts)
+  const inState = (state: ReturnType<typeof requirementState>) =>
+    centre.requirements.filter((r) => requirementState(app, centre, r) === state);
+  return sanitizePrepareInput({
+    centreName: centre.name,
+    parentFirstName: profile.name.split(/\s+/)[0],
+    childFirstName: app.childName.split(/\s+/)[0],
+    childAgeMonths: app.childAgeMonths,
+    careType: app.careType,
+    preferredStartDate: app.preferredStartDate,
+    parentNotes: app.parentNotes ?? '',
+    documents: Object.entries(app.uploadedDocuments ?? {}).map(([attachedTo, d]) => ({ fileName: d.fileName, attachedTo })),
+    // Confirmed requirements with their quotes, page and link (the checklist shows where each comes from)
+    requirements: centre.requirements.map((requirement) => ({
+      requirement,
+      sourceSentence: centre.requirementSources?.[requirement] ?? 'No source sentence recorded by the centre.',
+      citation: centre.requirementCitations?.[requirement],
+      sourceUrl: centre.requirementSourceUrls?.[requirement] ?? (centre.requirementCitations?.[requirement] ? centre.requirementsExtractedFrom?.sourceUrl : undefined),
+    })),
+    // Marked done without a file (an attached file is already in documents)
+    completed: inState('ready').filter((r) => !app.uploadedDocuments?.[r]),
+    notApplicable: inState('not-applicable'),
+    dueLater: inState('due-later'),
+  })!;
 }
 
 /** The four profile fields, straight from the family profile (never from the model). */

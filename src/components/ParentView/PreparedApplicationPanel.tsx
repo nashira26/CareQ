@@ -6,15 +6,15 @@ import { aiPost, isUserFacingAiError } from '../../lib/aiFetch';
 import {
   CHECKLIST_STATUSES,
   ChecklistStatus,
-  PrepareInput,
   PreparedDraft,
   RULE_ONLY_STATUSES,
+  buildPrepareInput,
   computeMissingItems,
   mergePrepared,
   prepareFallback,
   sanitizePrepareInput,
 } from '../../lib/prepareApplication';
-import { DUE_LATER_LABEL, requirementState } from '../../lib/checklist';
+import { DUE_LATER_LABEL } from '../../lib/checklist';
 
 const STATUS_STYLE: Record<ChecklistStatus, string> = {
   ready: 'bg-cq-sage text-cq-sage-ink border-cq-sage-line',
@@ -31,33 +31,8 @@ const STATUS_LABEL: Record<ChecklistStatus, string> = {
   'due later': DUE_LATER_LABEL,
 };
 
-/** Only these fields are sent to the server (no email, no date of birth). */
-export function buildPrepareInput(app: Application, centre: Centre, profile: ParentProfile): PrepareInput {
-  // Items the parent already settled, by the same rule as the Apply tab (src/lib/checklist.ts)
-  const inState = (state: ReturnType<typeof requirementState>) =>
-    centre.requirements.filter((r) => requirementState(app, centre, r) === state);
-  return sanitizePrepareInput({
-    centreName: centre.name,
-    parentFirstName: profile.name.split(/\s+/)[0],
-    childFirstName: app.childName.split(/\s+/)[0],
-    childAgeMonths: app.childAgeMonths,
-    careType: app.careType,
-    preferredStartDate: app.preferredStartDate,
-    parentNotes: app.parentNotes ?? '',
-    documents: Object.entries(app.uploadedDocuments ?? {}).map(([attachedTo, d]) => ({ fileName: d.fileName, attachedTo })),
-    // Confirmed requirements with their quotes, page and link (the checklist shows where each comes from)
-    requirements: centre.requirements.map((requirement) => ({
-      requirement,
-      sourceSentence: centre.requirementSources?.[requirement] ?? 'No source sentence recorded by the centre.',
-      citation: centre.requirementCitations?.[requirement],
-      sourceUrl: centre.requirementSourceUrls?.[requirement] ?? (centre.requirementCitations?.[requirement] ? centre.requirementsExtractedFrom?.sourceUrl : undefined),
-    })),
-    // Marked done without a file (an attached file is already in documents)
-    completed: inState('ready').filter((r) => !app.uploadedDocuments?.[r]),
-    notApplicable: inState('not-applicable'),
-    dueLater: inState('due-later'),
-  })!;
-}
+// buildPrepareInput (what is sent to the server) lives in src/lib/prepareApplication.ts, shared with the server's rewrite step
+export { buildPrepareInput };
 
 interface Props {
   app: Application;

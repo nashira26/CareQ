@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -19,8 +19,9 @@ import { askAgentName, askOnce, buildRetrieverDeps, parentApplicationsLookup } f
 import { appDbName, policyDbName } from './server/dbNames';
 import { actorOf, type AccountRecord } from './src/lib/world';
 import type { Centre } from './src/data/mockData';
-import { canReadApplication } from './src/lib/access';
-import { recordCentreDocument } from './src/lib/service';
+import { NotFoundError, canReadApplication } from './src/lib/access';
+import { recordCentreDocument, submitApplication } from './src/lib/service';
+import { createPrepareGraphFlow, prepareFlowName } from './server/prepareGraph/routes';
 import { FollowUpContext, FOLLOW_UP_SCHEMA, buildFollowUpContext, fallbackFollowUp, finaliseFollowUp, findHandbookPassages, followUpPrompt } from './server/followUp';
 import { geminiDocEmbedder, ingestUpload } from './server/ingest';
 import { EXTRACT_SCHEMA, extractPrompt, fallbackCandidates, gatherRequirementChunks, verifyCandidates } from './server/requirementsFromDocs';
@@ -456,10 +457,41 @@ ${JSON.stringify(results)}`,
     }
   });
 
+  // PREPARE_FLOW: custom (default: the single Gemini call below) or langgraph (server/prepareGraph/,
+  // needs DATA_MODE=mongo). With custom, nothing below the switch is created and Prepare works as before.
+  const PREPARE_FLOW_REQUESTED = prepareFlowName();
+  const PREPARE_FLOW = PREPARE_FLOW_REQUESTED === 'langgraph' && DATA_MODE === 'mongo' ? 'langgraph' : 'custom';
+  console.log(`[prepare-application] flow: ${PREPARE_FLOW}${PREPARE_FLOW !== PREPARE_FLOW_REQUESTED ? ' (PREPARE_FLOW=langgraph needs DATA_MODE=mongo)' : ''}`);
+  const prepareGraphFlow =
+    PREPARE_FLOW === 'langgraph'
+      ? createPrepareGraphFlow({
+          deps: {
+            generate: generateWithTimeout, // the same function (and cache) as every AI endpoint
+            // Submits the parent's saved draft as the data API does; the graph calls it only on the owner's approval
+            submit: async (applicationId, accountId) => {
+              const repo = new MongoRepo(mongo.db!);
+              const account = await repo.getAccount(accountId);
+              if (!account) throw new NotFoundError('Account not found.');
+              await submitApplication(repo, actorOf(account), applicationId);
+            },
+          },
+          mongo: () => ({ client: mongo.client, repo: mongo.db ? new MongoRepo(mongo.db) : null }),
+          dbName: appDbName(),
+        })
+      : null;
+  /** PREPARE_FLOW=langgraph: a request with an applicationId goes to the graph; without one, the custom flow below. */
+  const prepareGraphStart = (req: Request, res: Response, next: NextFunction) => {
+    if (!prepareGraphFlow || typeof req.body?.applicationId !== 'string') return next();
+    prepareGraphFlow.start(req, res).catch(next);
+  };
+  if (prepareGraphFlow) {
+    app.post('/api/prepare-application/:applicationId/resume', aiGuard('prepare-application'), asyncRoute(prepareGraphFlow.resume));
+  }
+
   // API 2c: Prepare an application for a CareQ partner centre (parent reviews and approves before sending).
   // Only the fields in PrepareInput are sent to Gemini; guardrails in src/lib/prepareApplication.ts
   // are applied to every result.
-  app.post('/api/prepare-application', aiGuard('prepare-application'), async (req: Request, res: Response) => {
+  app.post('/api/prepare-application', aiGuard('prepare-application'), ...(prepareGraphFlow ? [prepareGraphStart] : []), async (req: Request, res: Response) => {
     const input = sanitizePrepareInput(req.body);
     if (!input) {
       return res.status(400).json({ error: 'Child first name and at least one requirement are required.' });

@@ -3,7 +3,7 @@
  * the custom flow uses); this file only splits the work into steps and asks Gemini twice instead of once.
  * Logs carry the failure type only, never parent or child text.
  */
-import { interrupt } from '@langchain/langgraph';
+import { Command, interrupt } from '@langchain/langgraph';
 import { Type } from '@google/genai';
 import {
   computeMissingItems,
@@ -17,7 +17,7 @@ import {
   type PrepareInput,
 } from '../../src/lib/prepareApplication';
 import { GeminiTimeoutError, type GeminiParams } from '../geminiModels';
-import type { PrepareDecision, PrepareDeps, PrepareGraphState, PrepareGraphUpdate } from './state';
+import type { PrepareDeps, PrepareGraphState, PrepareGraphUpdate } from './state';
 
 /** Gemini label: the same models and time limits as the custom flow (modelsFor('prepare-application')). */
 const LABEL = 'prepare-application';
@@ -30,8 +30,13 @@ const REWRITE_NOTE_MAX = 200;
 const SYSTEM =
   'You help a parent prepare an application. You only organise the data you are given. You never invent information and never rank or compare families.';
 
-/** Read-only per request: the time budget (set by the runner for each start or resume). */
-export type PrepareRunConfig = { configurable?: { deadline?: number } };
+/**
+ * Read-only per request, set by the runner for each start or resume, and never saved with the run:
+ * the time budget, the request body (start) and, for a rewrite, the input and the parent's request text.
+ */
+export type PrepareRunConfig = {
+  configurable?: { deadline?: number; body?: unknown; rewrite?: { input: PrepareInput; note: string } };
+};
 
 /** One Gemini call inside what's left of the budget; a late answer is ignored (and only fills the cache). */
 async function withinBudget<T>(call: () => Promise<T>, config: PrepareRunConfig): Promise<T> {
@@ -63,10 +68,10 @@ export function openWork(input: PrepareInput) {
 
 // ---------- Steps ----------
 
-/** load (code): the same sanitising as the custom flow. */
-export const load = (s: PrepareGraphState): PrepareGraphUpdate => {
-  const input = sanitizePrepareInput(s.raw);
-  return input ? { input, raw: null } : { input: null, raw: null, outcome: 'invalid input' };
+/** load (code): the same sanitising as the custom flow. The body comes from the run config, so it is never saved. */
+export const load = (_s: PrepareGraphState, config: PrepareRunConfig): PrepareGraphUpdate => {
+  const input = sanitizePrepareInput(config.configurable?.body);
+  return input ? { input } : { input: null, outcome: 'invalid input' };
 };
 
 export const matchParams = (work: ReturnType<typeof openWork>): GeminiParams => ({
@@ -165,7 +170,7 @@ ${JSON.stringify({ ...forModel(input), ...(rewriteRequest ? { rewriteRequest } :
 
 /** draft (Gemini): extra fields and the note, through the same guardrails as the custom flow. */
 export const draft = (deps: PrepareDeps) => async (s: PrepareGraphState, config: PrepareRunConfig): Promise<PrepareGraphUpdate> => {
-  const rewrite = s.decision?.action === 'rewrite' ? s.decision.note : undefined;
+  const rewrite = s.decision?.action === 'rewrite' ? rewriteNote(config) || undefined : undefined;
   try {
     const { response, modelUsed } = await withinBudget(() => deps.generate(LABEL, draftParams(s.input!, rewrite)), config);
     const parsed = JSON.parse(response.text || '{}');
@@ -184,8 +189,8 @@ export const fallback = (s: PrepareGraphState): PrepareGraphUpdate => {
     : { fields: rules.fields, noteToCentre: rules.noteToCentre, modelUsed: null };
 };
 
-/** What the parent sees at the pause: the same shape as /api/prepare-application's answer today. */
-export function pausePayload(s: PrepareGraphState) {
+/** What the parent sees at the pause (built from the request's state, never saved): the same shape as /api/prepare-application's answer today. */
+export function preparedResult(s: PrepareGraphState) {
   return {
     fields: s.fields,
     checklist: s.checklist,
@@ -197,26 +202,41 @@ export function pausePayload(s: PrepareGraphState) {
   };
 }
 
-/** The resume value as a decision: approve, rewrite (with the parent's request) or, for anything else, cancel. */
-export function toDecision(value: unknown): PrepareDecision {
+/** The interrupt value is saved with the run, so it only says what the run waits for (no parent or child data). */
+export const PAUSE_MARKER = { awaiting: 'approval' } as const;
+
+/** The resume value (saved with the run, so IDs and the action only), read defensively. */
+export function readAnswer(value: unknown): { action: 'approve' | 'rewrite' | 'cancel'; by: string } {
   const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>;
-  const by = typeof v.by === 'string' ? v.by : '';
-  if (v.action === 'approve' && by) return { action: 'approve', by };
-  if (v.action === 'rewrite' && by) {
-    return { action: 'rewrite', by, note: typeof v.note === 'string' ? v.note.trim().slice(0, REWRITE_NOTE_MAX) : '' };
-  }
-  return { action: 'cancel' };
+  const action = v.action === 'approve' || v.action === 'rewrite' ? v.action : 'cancel'; // anything else: cancel
+  return { action, by: typeof v.by === 'string' ? v.by : '' };
 }
+
+/** The rewrite request text from the run config, capped (the route's zod check already limits it to 200). */
+export const rewriteNote = (config: PrepareRunConfig) => (config.configurable?.rewrite?.note ?? '').trim().slice(0, REWRITE_NOTE_MAX);
 
 /**
  * pause (interrupt): nothing before interrupt(). On resume LangGraph runs this step again from the top,
  * and interrupt() then returns the parent's answer instead of stopping.
+ * An answer from anyone but the run's owner changes nothing: back to the pause, still waiting.
  */
-export const pause = (s: PrepareGraphState): PrepareGraphUpdate => {
-  const answer = interrupt(pausePayload(s));
-  const decision = toDecision(answer);
-  // A rewrite starts a fresh draft: an earlier draft failure no longer applies (a match failure still does)
-  return decision.action === 'rewrite' ? { decision, fallbackReason: s.matchMode === 'fallback' ? s.fallbackReason : undefined } : { decision };
+export const pause = (s: PrepareGraphState, config: PrepareRunConfig) => {
+  const answer = readAnswer(interrupt(PAUSE_MARKER));
+  if (!s.accountId || answer.by !== s.accountId) return new Command({ goto: 'pause' });
+  const decision = { action: answer.action, by: answer.by };
+  if (answer.action === 'approve') return new Command({ update: { decision }, goto: 'submit' });
+  if (answer.action === 'rewrite') {
+    const input = config.configurable?.rewrite?.input;
+    // Without the input (rebuilt from the database by the route) there is nothing to draft from: stay paused
+    if (!input || !rewriteNote(config)) return new Command({ goto: 'pause' });
+    // A rewrite starts a fresh draft: an earlier draft failure no longer applies (a match failure still does).
+    // input is request-only, so writing it here doesn't save it.
+    return new Command({
+      update: { decision, input, fallbackReason: s.matchMode === 'fallback' ? s.fallbackReason : undefined },
+      goto: 'draft',
+    });
+  }
+  return new Command({ update: { decision }, goto: 'cancelled' });
 };
 
 /** submit (code): only with the parent's approval, from the account that owns the run. */
