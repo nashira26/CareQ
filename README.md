@@ -133,10 +133,6 @@ The Claude Desktop configuration is in [docs/DETAILS.md](docs/DETAILS.md#connect
 - `eval/`: evaluation sets, red-team cases and results
 - `scripts/`: seed, reset, data import, index build, MCP entry point
 
-## Known issues
-
-- **Prepare with AI ignores N/A and due-later items:** on a draft, it can still list an "if applicable" item the parent marked Not applicable, or an item due only once a space is confirmed, as missing. The rest of the app uses the shared rule in `src/lib/checklist.ts`; `src/lib/prepareApplication.ts` doesn't yet.
-
 ## Next steps
 
 - **Ask CareQ, what is left:**

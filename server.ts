@@ -10,7 +10,7 @@ import {
 } from '@google/genai';
 import { sanitizeCriteria, parseSearchFallback } from './src/lib/searchCriteria';
 import { factsSentence } from './src/lib/rankCentres';
-import { sanitizePrepareInput, finalizePrepared, prepareFallback } from './src/lib/prepareApplication';
+import { sanitizePrepareInput, finalizePrepared, prepareFallback, forModel } from './src/lib/prepareApplication';
 import type { Area, FsaCentroids } from './src/lib/rankCentres';
 import { createDataApi } from './server/api';
 import { connectMongo, ensureIndexes, isEmpty, reseed, mongo, pingMongo, MongoRepo } from './server/db';
@@ -540,7 +540,7 @@ Rules:
 - noteToCentre: a short, polite cover note written BY the parent, in the first person ("I'm applying for my child <child's first name>…"), to the centre (max 80 words), using only the given facts. Never refer to the parent by name or in the third person; sign off with the parent's first name.
 
 Data (JSON):
-${JSON.stringify(input)}`,
+${JSON.stringify(forModel(input))}`,
         config: {
           systemInstruction:
             'You help a parent prepare an application. You only organise the data you are given. You never invent information and never rank or compare families.',

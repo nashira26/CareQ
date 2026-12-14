@@ -8,12 +8,21 @@
  *  - The checklist has exactly the centre's requirements, in order, with the centre's own source
  *    sentences. "ready" needs a real uploaded document; condition-type requirements (e.g. catchment)
  *    are always "needs parent check" — CareQ never verifies them itself.
+ *  - Items the parent already settled follow the shared rule in src/lib/checklist.ts, never the model:
+ *    marked done -> "ready", marked Not applicable -> "not applicable", due once a space is confirmed ->
+ *    "due later". Neither of the last two counts as missing.
  *  - missingItems is recomputed from the checklist and fields; the note is capped at 80 words.
  */
 
+import { DUE_LATER_LABEL, canBeNotApplicable } from './checklist';
+
 export type FieldSource = 'family profile' | 'parent to provide';
-export type ChecklistStatus = 'ready' | 'missing' | 'needs parent check';
+/** "not applicable" and "due later" are set by rules only (from the parent's own checklist and the centre's settings). */
+export type ChecklistStatus = 'ready' | 'missing' | 'needs parent check' | 'not applicable' | 'due later';
+/** The statuses the model may propose and the parent may pick in the draft. */
 export const CHECKLIST_STATUSES: ChecklistStatus[] = ['ready', 'missing', 'needs parent check'];
+/** Statuses that come from rules only: no dropdown, and the model can never set or override them. */
+export const RULE_ONLY_STATUSES: ChecklistStatus[] = ['not applicable', 'due later'];
 export const NOT_PROVIDED = 'Not provided by parent';
 
 export interface PreparedField {
@@ -46,6 +55,18 @@ export interface PrepareInput {
   parentNotes: string;
   documents: { fileName: string; attachedTo: string }[];
   requirements: { requirement: string; sourceSentence: string; citation?: string; sourceUrl?: string }[];
+  /** Requirements the parent marked done without attaching a file (src/lib/checklist.ts: ready). */
+  completed?: string[];
+  /** "If applicable" requirements the parent marked Not applicable. */
+  notApplicable?: string[];
+  /** Requirements due only once a space is confirmed (no offer yet). */
+  dueLater?: string[];
+}
+
+/** What Gemini sees: the input without the rule-only lists (the rules decide those items, not the model). */
+export function forModel(input: PrepareInput): Omit<PrepareInput, 'completed' | 'notApplicable' | 'dueLater'> {
+  const { completed: _c, notApplicable: _n, dueLater: _d, ...rest } = input;
+  return rest;
 }
 
 export interface PrepareResult {
@@ -77,6 +98,10 @@ export function sanitizePrepareInput(raw: unknown): PrepareInput | null {
   const childFirstName = firstName(r.childFirstName);
   if (!requirements.length || !childFirstName) return null;
   const age = Number(r.childAgeMonths);
+  // Only names from the requirement list; Not applicable only for "if applicable" items
+  const names = new Set(requirements.map((q) => q.requirement));
+  const listOf = (v: unknown, allowed: (name: string) => boolean = () => true) =>
+    [...new Set((Array.isArray(v) ? v : []).map((x) => clip(x, 120)))].filter((n) => names.has(n) && allowed(n));
   return {
     centreName: clip(r.centreName, 120),
     parentFirstName: firstName(r.parentFirstName),
@@ -90,6 +115,9 @@ export function sanitizePrepareInput(raw: unknown): PrepareInput | null {
       .filter((d) => d.fileName)
       .slice(0, 30),
     requirements,
+    completed: listOf(r.completed),
+    notApplicable: listOf(r.notApplicable, canBeNotApplicable),
+    dueLater: listOf(r.dueLater),
   };
 }
 
@@ -146,6 +174,28 @@ export function matchDocument(requirement: string, documents: PrepareInput['docu
   })?.fileName;
 }
 
+/**
+ * The item when a rule decides it, in the same order as requirementState in src/lib/checklist.ts:
+ * an attached document or marked done -> ready; Not applicable; due later; a condition -> parent check.
+ * null when the requirement is still open (keyword match in the fallback, or the model, decides).
+ */
+export function ruleItem(input: PrepareInput, requirement: string, sourceSentence: string): ChecklistItem | null {
+  const item = (status: ChecklistStatus, matchedDocument?: string): ChecklistItem => ({
+    requirement,
+    sourceSentence,
+    status,
+    ...(matchedDocument ? { matchedDocument } : {}),
+    setBy: 'rules',
+  });
+  const attached = input.documents.find((d) => d.attachedTo.toLowerCase() === requirement.toLowerCase());
+  if (attached) return item('ready', attached.fileName);
+  if (input.completed?.includes(requirement)) return item('ready');
+  if (input.notApplicable?.includes(requirement)) return item('not applicable');
+  if (input.dueLater?.includes(requirement)) return item('due later');
+  if (isConditionRequirement(requirement)) return item('needs parent check');
+  return null;
+}
+
 const wordCap = (s: string, max: number) => {
   const words = s.trim().split(/\s+/).filter(Boolean);
   return words.length <= max ? words.join(' ') : `${words.slice(0, max).join(' ')}…`;
@@ -187,9 +237,8 @@ export function withCitations(input: PrepareInput, checklist: ChecklistItem[]): 
 /** Rule-based preparation (used when Gemini is unavailable). */
 export function prepareFallback(input: PrepareInput): PrepareResult {
   const checklist: ChecklistItem[] = input.requirements.map(({ requirement, sourceSentence }) => {
-    if (isConditionRequirement(requirement)) {
-      return { requirement, sourceSentence, status: 'needs parent check', setBy: 'rules' };
-    }
+    const ruled = ruleItem(input, requirement, sourceSentence);
+    if (ruled) return ruled;
     const doc = matchDocument(requirement, input.documents);
     return doc
       ? { requirement, sourceSentence, status: 'ready', matchedDocument: doc, setBy: 'rules' }
@@ -222,10 +271,9 @@ export function finalizePrepared(input: PrepareInput, raw: unknown): PrepareResu
 
   const checklist: ChecklistItem[] = input.requirements.map(({ requirement, sourceSentence }, i) => {
     const ruled = rules.checklist[i];
-    // Conditions are never decided by the model, and a document attached to the requirement is a fact.
-    if (ruled.status === 'needs parent check') return ruled;
-    const attached = input.documents.find((d) => d.attachedTo.toLowerCase() === requirement.toLowerCase());
-    if (attached) return { requirement, sourceSentence, status: 'ready', matchedDocument: attached.fileName, setBy: 'rules' };
+    // Settled items (attached, done, N/A, due later) and conditions are never decided by the model.
+    const fixed = ruleItem(input, requirement, sourceSentence);
+    if (fixed) return fixed;
 
     const m = modelItems.find((x) => typeof x?.requirement === 'string' && x.requirement.trim().toLowerCase() === requirement.toLowerCase());
     let status: ChecklistStatus = CHECKLIST_STATUSES.includes(m?.status) ? m.status : ruled.status;
@@ -290,7 +338,8 @@ export function mergePrepared(previous: PreparedDraft | undefined, next: Prepare
   const prevItems = new Map(previous.checklist.map((c) => [c.requirement.toLowerCase(), c]));
   const checklist = next.checklist.map((c) => {
     const p = prevItems.get(c.requirement.toLowerCase());
-    if (!p) return c;
+    // Not applicable / due later come from the parent's checklist and the centre: newer than an old draft choice
+    if (!p || RULE_ONLY_STATUSES.includes(c.status)) return c;
     if (p.setBy === 'parent') return { ...c, status: p.status, setBy: 'parent' as const, parentConfirmed: p.parentConfirmed };
     return p.parentConfirmed ? { ...c, parentConfirmed: true } : c;
   });
@@ -307,8 +356,11 @@ export function mergePrepared(previous: PreparedDraft | undefined, next: Prepare
 /** How the centre sees each checklist status (and who set it). */
 export function centreStatusLabel(item: ChecklistItem): string {
   if (item.status === 'ready') {
-    return item.setBy === 'parent' && !item.matchedDocument ? 'Ready · marked by parent' : 'Ready · document attached';
+    // "ready" without a file is only ever the parent's own mark (the rules and the model need a document)
+    return item.matchedDocument ? 'Ready · document attached' : 'Ready · marked by parent';
   }
   if (item.status === 'missing') return 'Missing';
+  if (item.status === 'not applicable') return 'Not applicable';
+  if (item.status === 'due later') return DUE_LATER_LABEL;
   return item.parentConfirmed ? 'Needs parent check · confirmed by parent' : 'Needs parent check · not confirmed by parent';
 }

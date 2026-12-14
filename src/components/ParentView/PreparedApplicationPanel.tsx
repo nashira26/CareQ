@@ -8,25 +8,34 @@ import {
   ChecklistStatus,
   PrepareInput,
   PreparedDraft,
+  RULE_ONLY_STATUSES,
   computeMissingItems,
   mergePrepared,
   prepareFallback,
   sanitizePrepareInput,
 } from '../../lib/prepareApplication';
+import { DUE_LATER_LABEL, requirementState } from '../../lib/checklist';
 
 const STATUS_STYLE: Record<ChecklistStatus, string> = {
   ready: 'bg-cq-sage text-cq-sage-ink border-cq-sage-line',
   missing: 'bg-cq-cream-amber text-cq-amber-ink border-cq-sand-line-2',
   'needs parent check': 'bg-cq-lilac text-cq-lilac-ink-2 border-cq-lilac-line-2',
+  'not applicable': 'bg-stone text-ink-muted border-cq-line',
+  'due later': 'bg-cq-sand-50 text-cq-sand-ink border-cq-sand-line',
 };
 const STATUS_LABEL: Record<ChecklistStatus, string> = {
   ready: 'Ready',
   missing: 'Missing',
   'needs parent check': 'Needs parent check',
+  'not applicable': 'Not applicable',
+  'due later': DUE_LATER_LABEL,
 };
 
 /** Only these fields are sent to the server (no email, no date of birth). */
 export function buildPrepareInput(app: Application, centre: Centre, profile: ParentProfile): PrepareInput {
+  // Items the parent already settled, by the same rule as the Apply tab (src/lib/checklist.ts)
+  const inState = (state: ReturnType<typeof requirementState>) =>
+    centre.requirements.filter((r) => requirementState(app, centre, r) === state);
   return sanitizePrepareInput({
     centreName: centre.name,
     parentFirstName: profile.name.split(/\s+/)[0],
@@ -43,6 +52,10 @@ export function buildPrepareInput(app: Application, centre: Centre, profile: Par
       citation: centre.requirementCitations?.[requirement],
       sourceUrl: centre.requirementSourceUrls?.[requirement] ?? (centre.requirementCitations?.[requirement] ? centre.requirementsExtractedFrom?.sourceUrl : undefined),
     })),
+    // Marked done without a file (an attached file is already in documents)
+    completed: inState('ready').filter((r) => !app.uploadedDocuments?.[r]),
+    notApplicable: inState('not-applicable'),
+    dueLater: inState('due-later'),
   })!;
 }
 
@@ -171,6 +184,8 @@ export const PreparedApplicationPanel: React.FC<Props> = ({ app, centre, parentP
                         {STATUS_LABEL[c.status]}
                         {c.setBy === 'parent' ? ' · your choice' : ''}
                       </span>
+                      {/* N/A and due later are changed on the checklist above (or by the centre), not here */}
+                      {!RULE_ONLY_STATUSES.includes(c.status) && (
                       <select
                         aria-label={`Change status for ${c.requirement}`}
                         value={c.status}
@@ -189,6 +204,7 @@ export const PreparedApplicationPanel: React.FC<Props> = ({ app, centre, parentP
                           </option>
                         ))}
                       </select>
+                      )}
                     </div>
                   </div>
                   {c.matchedDocument && (

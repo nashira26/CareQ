@@ -55,7 +55,7 @@ const preparedDraftSchema = z.object({
       z.object({
         requirement: str(120),
         sourceSentence: str(400),
-        status: z.enum(['ready', 'missing', 'needs parent check']),
+        status: z.enum(['ready', 'missing', 'needs parent check', 'not applicable', 'due later']),
         matchedDocument: str(120).optional(),
         citation: str(240).optional(),
         sourceUrl: str(500).optional(),

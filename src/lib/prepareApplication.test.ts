@@ -9,6 +9,7 @@ import {
   isConditionRequirement,
   matchDocument,
   centreStatusLabel,
+  forModel,
   PrepareInput,
   PreparedDraft,
 } from './prepareApplication';
@@ -180,4 +181,90 @@ test('note to the centre is in the parent\'s own voice (first person); third per
   assert.equal(finalizePrepared(input, { fields: [], checklist: [], noteToCentre: own }).noteToCentre, own);
   assert.equal(isFirstPerson('The parent would like a spot for Anya.', 'Priya'), false);
   assert.equal(isFirstPerson('Priya Patel would like to apply. I have the documents.', 'Priya'), false);
+});
+
+// ---------- Items the parent already settled (README "Known issues": N/A, due later, done) ----------
+
+const settled: PrepareInput = {
+  ...input,
+  requirements: [
+    ...input.requirements,
+    { requirement: 'Custody documents (if applicable)', sourceSentence: 'Custody documents, if applicable.' },
+    { requirement: 'Registration deposit', sourceSentence: 'A deposit is due once a space is confirmed.' },
+    { requirement: 'Family Information Sheet', sourceSentence: 'Please fill in the family information sheet.' },
+  ],
+  completed: ['Family Information Sheet'],
+  notApplicable: ['Custody documents (if applicable)'],
+  dueLater: ['Registration deposit'],
+};
+
+test('sanitizePrepareInput: settled lists keep only known requirements; N/A only for "if applicable" items', () => {
+  const s = sanitizePrepareInput({
+    ...settled,
+    completed: ['Family Information Sheet', 'Invented', 42],
+    notApplicable: ['Custody documents (if applicable)', 'Immunization History'],
+    dueLater: ['Registration deposit', 'Registration deposit'],
+  })!;
+  assert.deepEqual(s.completed, ['Family Information Sheet']);
+  assert.deepEqual(s.notApplicable, ['Custody documents (if applicable)']);
+  assert.deepEqual(s.dueLater, ['Registration deposit']);
+  // Old callers (no lists) still work
+  const old = sanitizePrepareInput(input)!;
+  assert.deepEqual([old.completed, old.notApplicable, old.dueLater], [[], [], []]);
+  // Gemini never sees the lists (the rules decide those items)
+  assert.deepEqual(Object.keys(forModel(s)).filter((k) => ['completed', 'notApplicable', 'dueLater'].includes(k)), []);
+});
+
+test('fallback: done -> ready, N/A -> not applicable, due later -> due later; none of them is missing', () => {
+  const r = prepareFallback(settled);
+  assert.deepEqual(r.checklist.slice(4).map((c) => [c.status, c.setBy]), [
+    ['not applicable', 'rules'],
+    ['due later', 'rules'],
+    ['ready', 'rules'],
+  ]);
+  assert.equal(r.checklist[6].matchedDocument, undefined);
+  assert.deepEqual(r.missingItems, ['Upload: Emergency Contact Authorization', 'Confirm: Residence in the Annex catchment area']);
+});
+
+test('finalizePrepared: the model cannot override done, N/A or due-later items', () => {
+  const r = finalizePrepared(settled, {
+    checklist: [
+      { requirement: 'Custody documents (if applicable)', status: 'missing' },
+      { requirement: 'Registration deposit', status: 'ready', matchedDocument: 'anya_ispa_yellow_card_scan.pdf' },
+      { requirement: 'Family Information Sheet', status: 'missing' },
+    ],
+  });
+  assert.deepEqual(r.checklist.slice(4).map((c) => c.status), ['not applicable', 'due later', 'ready']);
+  assert.ok(r.checklist.slice(4).every((c) => c.setBy === 'rules'));
+  assert.ok(!r.missingItems.some((m) => /Custody|deposit|Family Information/.test(m)));
+});
+
+test('an attached document wins over N/A and due later (same order as src/lib/checklist.ts)', () => {
+  const attached: PrepareInput = {
+    ...settled,
+    documents: [...settled.documents, { fileName: 'deposit_receipt.pdf', attachedTo: 'Registration deposit' }],
+  };
+  for (const r of [prepareFallback(attached), finalizePrepared(attached, {})]) {
+    assert.deepEqual([r.checklist[5].status, r.checklist[5].matchedDocument], ['ready', 'deposit_receipt.pdf']);
+  }
+});
+
+test('mergePrepared: N/A and due later from the rules win over an older choice in the draft', () => {
+  const open: PrepareInput = { ...settled, completed: [], notApplicable: [], dueLater: [] };
+  const first: PreparedDraft = { ...prepareFallback(open), aiMode: 'fallback', modelUsed: null };
+  first.checklist[4] = { ...first.checklist[4], status: 'missing', setBy: 'parent' };
+  first.checklist[5] = { ...first.checklist[5], status: 'ready', setBy: 'parent' };
+  const second: PreparedDraft = { ...prepareFallback(settled), aiMode: 'fallback', modelUsed: null };
+  const merged = mergePrepared(first, second);
+  assert.deepEqual(merged.checklist.slice(4, 6).map((c) => [c.status, c.setBy]), [
+    ['not applicable', 'rules'],
+    ['due later', 'rules'],
+  ]);
+});
+
+test('centre labels for done, N/A and due-later items', () => {
+  const base = { requirement: 'x', sourceSentence: 'y' };
+  assert.equal(centreStatusLabel({ ...base, status: 'ready', setBy: 'rules' }), 'Ready · marked by parent');
+  assert.equal(centreStatusLabel({ ...base, status: 'not applicable', setBy: 'rules' }), 'Not applicable');
+  assert.equal(centreStatusLabel({ ...base, status: 'due later', setBy: 'rules' }), 'Due when a space is confirmed');
 });
