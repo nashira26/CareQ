@@ -11,7 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "import:ontario": "tsx scripts/import-ontario-data.ts",
-    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts server/askGraph/*.test.ts",
+    "test": "node --import tsx --test src/lib/*.test.ts server/*.test.ts server/askGraph/*.test.ts server/prepareGraph/*.test.ts",
     "seed": "tsx scripts/seed.ts",
     "reset": "tsx scripts/reset.ts",
     "build:index": "tsx scripts/build-index.ts",
