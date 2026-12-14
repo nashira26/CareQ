@@ -60,7 +60,9 @@ flowchart LR
 5. **Pause:** the run waits for the parent, who can approve and submit or discard it.
 6. **Submit:** runs only after the parent who owns the application approves. It sends the draft as the parent last saved it on screen.
 
-If a Gemini step fails or times out, that step uses the same rule-based result as the custom flow.
+If Gemini is unavailable, both flows use the same rules: an item is marked ready only when the parent attached the file to it, or the file name fits that one requirement and no other; otherwise the parent is asked to confirm the file.
+
+LangGraph matches files and drafts the note in separate Gemini calls, so it is slower when there are files to match.
 
 **Nothing is submitted without the parent's approval.** The run stops before submitting and goes on only when the signed-in parent who owns the application approves; the submit step checks the approval again.
 
@@ -74,9 +76,9 @@ If a Gemini step fails or times out, that step uses the same rule-based result a
 | Checklist items outside the centre's confirmed list | 0 | 0 |
 | Items the parent marked (done, not applicable, due later) kept | 10/10 | 10/10 |
 | Notes that pass the note guardrails | 24/24 | 24/24 |
-| Rule-based fallbacks | 1 (Gemini busy, HTTP 503) | 0 |
+| Rule-based fallbacks (Gemini busy or slow: HTTP 503, timeouts) | 1 | 3 |
 | Sent without the parent's approval | – | 0 (24 runs paused, then discarded) |
-| Server time, median | 1.7 s | 4.1 s |
+| Server time, median | 1.4 s | 2.6 s |
 
 ## Results
 
