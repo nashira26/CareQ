@@ -233,6 +233,13 @@ export class MongoRepo implements Repo {
   updateApplication(id: string, patch: Partial<ApplicationRecord>) {
     return this.patch('applications', { id }, patch);
   }
+  async updateApplicationIf(id: string, status: ApplicationRecord['status'], patch: Partial<ApplicationRecord>) {
+    // One findOneAndUpdate with the status in the filter: the check and the write are atomic in MongoDB
+    const u = update(patch);
+    if (!Object.keys(u).length) return false;
+    const before = await this.c('applications').findOneAndUpdate({ id, status }, u, { projection: { _id: 1 } });
+    return before !== null;
+  }
   async deleteApplication(id: string) {
     await this.c('applications').deleteOne({ id });
   }

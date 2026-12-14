@@ -98,6 +98,18 @@ test("a centre can't read another centre's applications, or any drafts", async (
   await rejects403(svc.updateRequirements(repo, demoCentre, sunnyId, ['X'], {}));
 });
 
+test('two submits of the same draft at once: one is sent, the other refused (403), and the centre is notified once', async () => {
+  const { repo, alex, sunnyId } = await setup();
+  const draftId = await svc.createDraft(repo, alex, sunnyId);
+  const results = await Promise.allSettled([svc.submitApplication(repo, alex, draftId), svc.submitApplication(repo, alex, draftId)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+  const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+  assert.ok(refused.reason instanceof AccessError && refused.reason.status === 403);
+  assert.equal((await repo.getApplication(draftId))!.status, 'Submitted');
+  const sent = (await repo.listNotifications(sunnyId)).filter((n) => /submitted an application/.test(n.message));
+  assert.equal(sent.length, 1);
+});
+
 test('end to end: submit -> centre waitlists -> parent sees position; notifications go to the right people', async () => {
   const { repo, alex, sunny, sunnyId } = await setup();
   const id = await svc.createDraft(repo, alex, sunnyId);

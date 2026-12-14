@@ -379,7 +379,9 @@ export async function submitApplication(repo: Repo, actor: Actor, id: string, no
         aiMode: draft.aiMode,
       }
     : {};
-  await repo.updateApplication(id, { ...prepared, preparedDraft: undefined, status: 'Submitted', submittedAt: longDate(now) });
+  // Only if it's still a draft, atomically: two submits at once (even on two servers) submit once and notify once
+  const submitted = await repo.updateApplicationIf(id, 'Draft', { ...prepared, preparedDraft: undefined, status: 'Submitted', submittedAt: longDate(now) });
+  assertAllowed(submitted, 'This action is not available for this application.');
   await notify(repo, [
     centreNotification(app.centreId, `${app.parentName} submitted an application for ${app.childName} on ${shortDate(now)}`, 'application', now),
   ]);

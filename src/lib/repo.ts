@@ -35,6 +35,12 @@ export interface Repo {
   listApplications(filter: { parentAccountId?: string; centreId?: string; childId?: string }): Promise<ApplicationRecord[]>;
   insertApplication(a: ApplicationRecord): Promise<void>;
   updateApplication(id: string, patch: Partial<ApplicationRecord>): Promise<void>;
+  /**
+   * Applies the patch only if the application still has `status`, in one atomic step (MongoDB:
+   * findOneAndUpdate with the status in the filter). Returns whether it was applied, so two requests,
+   * even on two servers, can't both move the same application on (e.g. submit a draft twice).
+   */
+  updateApplicationIf(id: string, status: ApplicationRecord['status'], patch: Partial<ApplicationRecord>): Promise<boolean>;
   deleteApplication(id: string): Promise<void>;
 
   getConversation(key: string): Promise<ConversationRecord | null>;
@@ -128,6 +134,12 @@ export class MemoryRepo implements Repo {
   }
   async updateApplication(id: string, patch: Partial<ApplicationRecord>) {
     this.patch(this.world.applications, id, patch);
+  }
+  async updateApplicationIf(id: string, status: ApplicationRecord['status'], patch: Partial<ApplicationRecord>) {
+    // Check and write in one synchronous step: nothing else can run in between
+    if (this.world.applications.find((a) => a.id === id)?.status !== status) return false;
+    this.patch(this.world.applications, id, patch);
+    return true;
   }
   async deleteApplication(id: string) {
     this.world.applications = this.world.applications.filter((a) => a.id !== id);
