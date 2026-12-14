@@ -10,7 +10,7 @@ import type { Request, Response } from 'express';
 import { MemorySaver } from '@langchain/langgraph';
 import { MemoryRepo } from '../../src/lib/repo';
 import { actorOf, buildSeedWorld, type AccountRecord, type PasswordHasher } from '../../src/lib/world';
-import { submitApplication } from '../../src/lib/service';
+import { submitApplication, updateDraft } from '../../src/lib/service';
 import { buildPrepareInput } from '../../src/lib/prepareApplication';
 import { buildPrepareGraph, prepareRunState, prepareThreadId } from './graph';
 import { prepareFlowName, prepareGraphHandlers } from './routes';
@@ -103,6 +103,26 @@ test('`by` comes from the session: a `by` in the body is ignored', async () => {
   assert.equal(r.json.status, 'submitted');
   assert.deepEqual(one.submits, [owner.id]);
   assert.equal((await repo.getApplication(draft.id))!.status, 'Submitted');
+});
+
+test("approve sends what the parent sees: their edited note and checklist, not the graph's copy", async () => {
+  const { repo, draft, owner, startBody, one } = await setup();
+  const started = await call(one.handlers, 'start', owner, startBody());
+  const { fields, checklist, missingItems, noteToCentre: graphNote, aiMode, modelUsed } = started.json;
+  // The Apply tab saves the AI draft, then the parent edits it on screen (saved before approving)
+  const editedNote = 'Edited by the parent before approving.';
+  assert.notEqual(editedNote, graphNote);
+  const editedChecklist = checklist.map((c: any, i: number) => (i === 0 ? { ...c, status: 'missing', setBy: 'parent' } : c));
+  await updateDraft(repo, actorOf(owner), draft.id, {
+    kind: 'preparedDraft',
+    draft: { fields, checklist: editedChecklist, missingItems, noteToCentre: editedNote, noteEditedByParent: true, aiMode, modelUsed },
+  });
+  const r = await call(one.handlers, 'resume', owner, { action: 'approve' }, draft.id);
+  assert.equal(r.json.status, 'submitted');
+  const sent = (await repo.getApplication(draft.id))!;
+  assert.equal(sent.status, 'Submitted');
+  assert.equal(sent.noteToCentre, editedNote);
+  assert.deepEqual(sent.preparedChecklist, editedChecklist);
 });
 
 test('two approves at once on one server: one submit, the other 409; a later approve 404', async () => {

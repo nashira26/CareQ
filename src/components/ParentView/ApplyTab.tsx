@@ -4,6 +4,7 @@ import { StatusBadge } from '../StatusBadge';
 import { ApplicationDetailsModal } from '../ApplicationDetailsModal';
 import { PreparedApplicationPanel } from './PreparedApplicationPanel';
 import { PreparedDraft, centreStatusLabel } from '../../lib/prepareApplication';
+import type { PrepareFlow } from '../../lib/store';
 import { DUE_LATER_LABEL, canBeNotApplicable, checklistSummary, requirementState } from '../../lib/checklist';
 import {
   PageHeader,
@@ -30,6 +31,10 @@ interface ApplyTabProps {
   /** "If applicable" items only: mark Not applicable (with an optional note) or undo it. */
   onMarkNotApplicable: (applicationId: string, requirementName: string, notApplicable: boolean, note?: string) => void;
   onSubmitApplication: (applicationId: string) => void;
+  /** PREPARE_FLOW from the server; with custom (the default) nothing below is used. */
+  prepareFlow?: PrepareFlow;
+  /** langgraph only: approve or discard the paused AI preparation; false if it may still be waiting. */
+  onPrepareAnswer?: (applicationId: string, action: 'approve' | 'cancel') => Promise<boolean>;
   preparedDrafts: Record<string, PreparedDraft>;
   onUpdatePreparedDraft: (applicationId: string, draft: PreparedDraft) => void;
   /** Note to the centre on a draft (used when the centre has no published requirements). */
@@ -46,6 +51,8 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
   onRemoveDocument,
   onMarkNotApplicable,
   onSubmitApplication,
+  prepareFlow = 'custom',
+  onPrepareAnswer,
   preparedDrafts,
   onUpdatePreparedDraft,
   onUpdateNoteToCentre,
@@ -58,6 +65,14 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
   // The "if applicable" item whose Not applicable note is being written (`${appId}::${requirement}`)
   const [naEditing, setNaEditing] = useState<string | null>(null);
   const [naNote, setNaNote] = useState('');
+  // langgraph only: applications whose AI preparation is paused, waiting for the parent's approval
+  const [awaitingApproval, setAwaitingApproval] = useState<Record<string, boolean>>({});
+  const setAwaiting = (applicationId: string, waiting: boolean) =>
+    setAwaitingApproval((m) => ({ ...m, [applicationId]: waiting }));
+  const answerPreparation = async (applicationId: string, action: 'approve' | 'cancel') => {
+    if (!onPrepareAnswer) return;
+    if (await onPrepareAnswer(applicationId, action)) setAwaiting(applicationId, false);
+  };
 
   // Group applications
   const draftApps = applications.filter((app) => app.status === 'Draft');
@@ -406,6 +421,13 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
                       parentProfile={parentProfile}
                       draft={preparedDrafts[app.id]}
                       onChange={(d) => onUpdatePreparedDraft(app.id, d)}
+                      {...(prepareFlow === 'langgraph'
+                        ? {
+                            prepareFlow,
+                            sendLabel: awaitingApproval[app.id] ? 'Approve and submit' : undefined,
+                            onAwaitingApproval: (waiting: boolean) => setAwaiting(app.id, waiting),
+                          }
+                        : {})}
                     />
                     )}
                   </div>
@@ -427,6 +449,27 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
                       )}
                     </p>
 
+                    {awaitingApproval[app.id] ? (
+                      // langgraph: the AI preparation is paused for the parent's approval
+                      <div className="flex items-center justify-end gap-4">
+                        <button
+                          type="button"
+                          onClick={() => answerPreparation(app.id, 'cancel')}
+                          className="text-sm font-semibold text-cq-muted hover:text-cq-ink underline cursor-pointer"
+                        >
+                          Discard
+                        </button>
+                        <PrimaryButton
+                          onClick={() => {
+                            setConfirmedReview(false);
+                            setReviewingAppId(app.id);
+                          }}
+                          className="h-11"
+                        >
+                          Approve and submit
+                        </PrimaryButton>
+                      </div>
+                    ) : (
                     <PrimaryButton
                       onClick={() => {
                         setConfirmedReview(false);
@@ -436,6 +479,7 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
                     >
                       Approve and send
                     </PrimaryButton>
+                    )}
                   </div>
                 </Card>
               );
@@ -632,7 +676,9 @@ export const ApplyTab: React.FC<ApplyTabProps> = ({
                 disabled={!confirmedReview}
                 onClick={() => {
                   if (!confirmedReview) return;
-                  onSubmitApplication(reviewingApp.id);
+                  // A paused AI preparation (langgraph) is approved through the graph; otherwise as before
+                  if (awaitingApproval[reviewingApp.id]) answerPreparation(reviewingApp.id, 'approve');
+                  else onSubmitApplication(reviewingApp.id);
                   setReviewingAppId(null);
                 }}
                 className="text-xs h-10"

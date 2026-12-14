@@ -12,9 +12,9 @@ import {
   computeMissingItems,
   mergePrepared,
   prepareFallback,
-  sanitizePrepareInput,
 } from '../../lib/prepareApplication';
 import { DUE_LATER_LABEL } from '../../lib/checklist';
+import type { PrepareFlow } from '../../lib/store';
 
 const STATUS_STYLE: Record<ChecklistStatus, string> = {
   ready: 'bg-cq-sage text-cq-sage-ink border-cq-sage-line',
@@ -40,9 +40,27 @@ interface Props {
   parentProfile: ParentProfile;
   draft: PreparedDraft | undefined;
   onChange: (draft: PreparedDraft) => void;
+  /** langgraph only (PREPARE_FLOW): the request names the application, and the server pauses for approval. */
+  prepareFlow?: PrepareFlow;
+  /** langgraph only: whether the server's preparation is now paused, waiting for the parent's approval. */
+  onAwaitingApproval?: (waiting: boolean) => void;
+  /** The send button's label, for the note under the draft (default "Approve and send"). */
+  sendLabel?: string;
 }
 
-export const PreparedApplicationPanel: React.FC<Props> = ({ app, centre, parentProfile, draft, onChange }) => {
+/** The prepare response: the draft, plus the run's status when the langgraph flow answered. */
+type PrepareResponse = Omit<PreparedDraft, 'noteEditedByParent'> & { flow?: string; status?: string };
+
+export const PreparedApplicationPanel: React.FC<Props> = ({
+  app,
+  centre,
+  parentProfile,
+  draft,
+  onChange,
+  prepareFlow = 'custom',
+  onAwaitingApproval,
+  sendLabel = 'Approve and send',
+}) => {
   const [loading, setLoading] = useState(false);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
 
@@ -51,7 +69,10 @@ export const PreparedApplicationPanel: React.FC<Props> = ({ app, centre, parentP
     setLoading(true);
     let next: PreparedDraft;
     setAiNotice(null);
-    const result = await aiPost<Omit<PreparedDraft, 'noteEditedByParent'>>('/api/prepare-application', input);
+    // langgraph: the server checks the parent owns this application, then saves the run's progress under it
+    const body = prepareFlow === 'langgraph' ? { ...input, applicationId: app.id } : input;
+    const result = await aiPost<PrepareResponse>('/api/prepare-application', body);
+    onAwaitingApproval?.(result.ok && result.data.flow === 'langgraph' && result.data.status === 'awaiting approval');
     if (result.ok && Array.isArray(result.data.checklist)) {
       const data = result.data;
       next = {
@@ -249,7 +270,7 @@ export const PreparedApplicationPanel: React.FC<Props> = ({ app, centre, parentP
               className="mt-1 w-full rounded-xl border border-cq-line bg-white p-2.5 text-sm text-cq-ink focus:outline-hidden focus:ring-2 focus:ring-cq-sage-line"
             />
           </div>
-          <p className="text-xs text-cq-soft">Nothing is sent until you press “Approve and send” and confirm.</p>
+          <p className="text-xs text-cq-soft">Nothing is sent until you press “{sendLabel}” and confirm.</p>
         </section>
       )}
     </div>

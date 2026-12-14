@@ -77,9 +77,14 @@ async function startServer() {
 
   // ---------------- Data mode, health, data API ----------------
 
+  // PREPARE_FLOW: custom (default: one Gemini call) or langgraph (server/prepareGraph/, needs DATA_MODE=mongo).
+  // /api/config tells the browser which one is active, so the Apply tab shows the matching buttons.
+  const PREPARE_FLOW_REQUESTED = prepareFlowName();
+  const PREPARE_FLOW = PREPARE_FLOW_REQUESTED === 'langgraph' && DATA_MODE === 'mongo' ? 'langgraph' : 'custom';
+
   const modeInfo = () => ({ dataMode: DATA_MODE, dataModeReason: DATA_MODE_REASON, mongo: DATA_MODE === 'mongo' ? mongo.status : 'not used' });
   app.get('/api/config', (_req, res) => {
-    res.json({ ...modeInfo(), resetAvailable: DATA_MODE === 'mongo' && ALLOW_RESET && Boolean(RESET_TOKEN) });
+    res.json({ ...modeInfo(), resetAvailable: DATA_MODE === 'mongo' && ALLOW_RESET && Boolean(RESET_TOKEN), prepareFlow: PREPARE_FLOW });
   });
   app.get('/api/mode', (_req, res) => {
     res.json(modeInfo());
@@ -457,10 +462,8 @@ ${JSON.stringify(results)}`,
     }
   });
 
-  // PREPARE_FLOW: custom (default: the single Gemini call below) or langgraph (server/prepareGraph/,
-  // needs DATA_MODE=mongo). With custom, nothing below the switch is created and Prepare works as before.
-  const PREPARE_FLOW_REQUESTED = prepareFlowName();
-  const PREPARE_FLOW = PREPARE_FLOW_REQUESTED === 'langgraph' && DATA_MODE === 'mongo' ? 'langgraph' : 'custom';
+  // PREPARE_FLOW (decided at the top of startServer): with custom, nothing below the switch is created
+  // and Prepare works as before.
   console.log(`[prepare-application] flow: ${PREPARE_FLOW}${PREPARE_FLOW !== PREPARE_FLOW_REQUESTED ? ' (PREPARE_FLOW=langgraph needs DATA_MODE=mongo)' : ''}`);
   const prepareGraphFlow =
     PREPARE_FLOW === 'langgraph'

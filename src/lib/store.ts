@@ -281,14 +281,18 @@ export class LocalStore implements DemoStore {
     this.run((r, a) => svc.updateSimulatedContact(r, actorOf(a), centreId, input));
 }
 
+/** Which "Prepare with AI" flow the server runs (PREPARE_FLOW): custom unless it says langgraph. */
+export type PrepareFlow = 'custom' | 'langgraph';
+
 /** Asks the server which data mode it runs in, and why (defaults to mongo if the answer is missing). */
-export async function fetchConfig(): Promise<{ dataMode: DataMode; dataModeReason: string | null; resetAvailable: boolean }> {
+export async function fetchConfig(): Promise<{ dataMode: DataMode; dataModeReason: string | null; resetAvailable: boolean; prepareFlow: PrepareFlow }> {
   const res = await fetch('/api/config');
   if (!res.ok) throw new StoreError(res.status, "Can't reach the CareQ server.");
-  const data = ((await res.json()) ?? {}) as { dataMode?: string; dataModeReason?: unknown; resetAvailable?: boolean };
+  const data = ((await res.json()) ?? {}) as { dataMode?: string; dataModeReason?: unknown; resetAvailable?: boolean; prepareFlow?: unknown };
   return {
     dataMode: data.dataMode === 'local' ? 'local' : 'mongo',
     dataModeReason: typeof data.dataModeReason === 'string' ? data.dataModeReason.slice(0, 80) : null,
     resetAvailable: Boolean(data.resetAvailable),
+    prepareFlow: data.prepareFlow === 'langgraph' ? 'langgraph' : 'custom',
   };
 }

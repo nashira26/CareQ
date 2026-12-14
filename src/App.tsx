@@ -44,6 +44,7 @@ import {
 	CentreStatus,
 	DemoStore,
 	LocalStore,
+	PrepareFlow,
 	StoreError,
 	fetchConfig,
 	isOutage,
@@ -57,7 +58,7 @@ import type {
 import torontoAreas from "./data/torontoAreas.json";
 import fsaCentroids from "./data/fsaCentroids.json";
 import { LogoFull } from "./components/Logo";
-import { setAiOffline } from "./lib/aiFetch";
+import { aiPost, isUserFacingAiError, setAiOffline } from "./lib/aiFetch";
 import { DemoAccountBanner } from "./components/ui/CareUI";
 import { StepComplete, StepCompleteInfo } from "./components/ui/StepComplete";
 import { SpotJourney } from "./components/ui/Illustrations";
@@ -105,6 +106,8 @@ export default function App() {
 	// ---------------- Data store (MongoDB via the API, or this browser in local mode) ----------------
 	const [store, setStore] = useState<DemoStore | null>(null);
 	const [resetAvailable, setResetAvailable] = useState(false);
+	// "Prepare with AI": custom (as before) or langgraph (Approve and submit / Discard through the graph)
+	const [prepareFlow, setPrepareFlow] = useState<PrepareFlow>("custom");
 	const [bootError, setBootError] = useState<string | null>(null);
 	const [stepDone, setStepDone] = useState<StepCompleteInfo | null>(null);
 	const closeStepDone = useCallback(() => setStepDone(null), []);
@@ -141,6 +144,7 @@ export default function App() {
 			const local = new LocalStore();
 			commit(await local.load().catch(() => EMPTY_SNAPSHOT));
 			setResetAvailable(false);
+			setPrepareFlow("custom");
 			setAiOffline(true); // every AI feature uses its basic mode, with a note instead of an error
 			setModeNotice(
 				"Offline demo: saved in this browser only; AI features unavailable. Reload to reconnect."
@@ -152,6 +156,7 @@ export default function App() {
 		const s: DemoStore =
 			config.dataMode === "local" ? new LocalStore() : new ApiStore();
 		setResetAvailable(config.resetAvailable);
+		setPrepareFlow(config.prepareFlow);
 		// DATA_MODE=local is a deliberate choice; tell people only when the server fell back to it
 		setModeNotice(
 			config.dataMode === "local" &&
@@ -515,6 +520,55 @@ export default function App() {
 				},
 			});
 		}
+	};
+	/**
+	 * PREPARE_FLOW=langgraph: the parent's answer to the paused AI preparation. Approve sends the draft
+	 * as saved (on-screen edits are saved first); Discard stops the preparation and keeps the draft.
+	 * Returns false only when the preparation may still be waiting (e.g. the server couldn't be reached).
+	 */
+	const handlePrepareAnswer = async (
+		applicationId: string,
+		action: "approve" | "cancel"
+	): Promise<boolean> => {
+		if (!store) return false;
+		const centreName = centreNameFor(applicationId);
+		await flushWrites(); // what is sent must be what the parent sees
+		const result = await aiPost<{ status?: string }>(
+			`/api/prepare-application/${encodeURIComponent(applicationId)}/resume`,
+			{ action }
+		);
+		const reload = () => run(store.load());
+		if (result.ok) {
+			await reload();
+			if (result.data.status === "submitted") {
+				setStepDone({
+					message: `Your application was sent to ${centreName}.`,
+					action: {
+						label: "Open My applications",
+						onClick: () => openApplication(applicationId),
+					},
+				});
+			} else if (result.data.status === "cancelled") {
+				setStepDone({
+					message: "AI preparation discarded. Your application is still a draft.",
+				});
+			}
+			return true;
+		}
+		if (result.status === 404 || result.status === 409) {
+			// Already sent, discarded or expired: say so plainly and show the current state
+			setActionError(
+				"This application was already sent or the session expired. Please refresh."
+			);
+			await reload();
+			return true;
+		}
+		setActionError(
+			isUserFacingAiError(result.status)
+				? result.message
+				: "Something went wrong. Please try again."
+		);
+		return false;
 	};
 	/** Accepting always closes the child's other applications (withdrawn; drafts deleted). */
 	const handleAcceptOffer = async (applicationId: string) => {
@@ -1198,6 +1252,8 @@ export default function App() {
 										onUploadDocument={handleUploadDocument}
 										onRemoveDocument={handleRemoveDocument}
 										onSubmitApplication={handleSubmitApplication}
+										prepareFlow={prepareFlow}
+										onPrepareAnswer={handlePrepareAnswer}
 										preparedDrafts={preparedDrafts}
 										onUpdatePreparedDraft={handleUpdatePreparedDraft}
 										onUpdateNoteToCentre={handleUpdateNoteToCentre}
