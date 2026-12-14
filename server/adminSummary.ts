@@ -173,16 +173,27 @@ const isUpload = (operatorId: unknown) => typeof operatorId === 'string' && oper
 const safeName = (v: unknown) => (typeof v === 'string' && /^[^\r\n]{1,120}$/.test(v) ? v : null);
 const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
-export async function indexCoverage(src: AdminSources, demoCentres: { id: string; name: string }[] = DEMO_CENTRES) {
+/** A demo centre as indexCoverage lists it: its operator from the open data (public), never guessed. */
+export interface DemoCentreLike {
+  id: string;
+  name: string;
+  /** From the Ontario open data; the fictional CareQ Demo Centre has none. */
+  operator?: string;
+}
+const NO_OPERATOR = 'none (fictional centre)';
+
+export async function indexCoverage(src: AdminSources, demoCentres: DemoCentreLike[] = DEMO_CENTRES) {
   const [groups, vectorIndex] = await Promise.all([src.policyChunkGroups(), src.vectorIndexStatus().catch(() => 'unknown' as const)]);
   const published = groups.filter((g) => !isUpload(g.operatorId));
   const uploads = groups.filter((g) => isUpload(g.operatorId));
-  const covered = new Set(
-    published
-      .filter((g) => g.scope === 'operator')
-      .flatMap((g) => (Array.isArray(g.centreIds) ? g.centreIds.flat() : []))
-      .filter((id): id is string => typeof id === 'string')
-  );
+  // centre ID -> the operator names its indexed handbook is filed under
+  const indexedUnder = new Map<string, Set<string>>();
+  for (const g of published.filter((x) => x.scope === 'operator')) {
+    const name = safeName(g.operatorName) ?? safeName(g.operatorId) ?? 'unnamed';
+    const ids = (Array.isArray(g.centreIds) ? g.centreIds.flat() : []).filter((id): id is string => typeof id === 'string');
+    for (const id of ids) indexedUnder.set(id, (indexedUnder.get(id) ?? new Set()).add(name));
+  }
+  const centre = (c: DemoCentreLike) => ({ centre: c.name, operator: safeName(c.operator) ?? NO_OPERATOR });
   const sum = (gs: ChunkGroup[], k: 'chunks' | 'withEmbedding') => gs.reduce((t, g) => t + n(g[k]), 0);
   return {
     vectorIndex,
@@ -192,9 +203,12 @@ export async function indexCoverage(src: AdminSources, demoCentres: { id: string
       .filter((g) => g.scope === 'operator')
       .map((g) => ({ operator: safeName(g.operatorName) ?? safeName(g.operatorId) ?? 'unnamed', chunks: n(g.chunks), withEmbedding: n(g.withEmbedding) }))
       .sort((a, b) => a.operator.localeCompare(b.operator)),
+    // Each demo centre with its operator; indexedUnder: the operator its handbook is filed under in the index
     demoCentres: {
-      withHandbook: demoCentres.filter((c) => covered.has(c.id)).map((c) => c.name),
-      withoutHandbook: demoCentres.filter((c) => !covered.has(c.id)).map((c) => c.name),
+      withHandbook: demoCentres
+        .filter((c) => indexedUnder.has(c.id))
+        .map((c) => ({ ...centre(c), indexedUnder: [...indexedUnder.get(c.id)!].sort() })),
+      withoutHandbook: demoCentres.filter((c) => !indexedUnder.has(c.id)).map(centre),
     },
     // Centres' own uploaded documents: a count only (no centre, file or text)
     centreUploadChunks: sum(uploads, 'chunks'),

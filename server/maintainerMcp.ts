@@ -76,7 +76,7 @@ export function createMaintainerMcpServer(sources: AdminSources, opts: { healthU
     {
       title: 'Policy index coverage',
       description:
-        'The published policy index: chunk counts with and without embeddings, the vector index status, each operator\'s handbook, which demo centres have a handbook, and how many chunks come from centres\' own uploads (a count only).',
+        'The published policy index: chunk counts with and without embeddings, the vector index status, each operator\'s handbook, each demo centre with its operator and whether its handbook is indexed (and under which operator), and how many chunks come from centres\' own uploads (a count only).',
       inputSchema: {},
       annotations: READ_ONLY,
     },

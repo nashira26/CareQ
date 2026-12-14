@@ -7,7 +7,7 @@ A local, read-only MCP server for CareQ's maintainer, used from Claude Desktop. 
 | `get_health` | MongoDB reachable (and its ping), the databases read, the newest recorded fallback, when each eval last ran; with `CAREQ_HEALTH_URL`, the live app's public health and which Prepare and Ask flows are live |
 | `get_fallback_summary(days?)` | Ask CareQ and Prepare with AI fallbacks over 1–90 days (default 7), counted by feature, flow, step, cause, model and day |
 | `get_latest_eval_summary(kind?)` | The newest `eval`, `eval-prepare` and `redteam` summary numbers |
-| `get_index_coverage` | Policy index: chunks with and without embeddings, vector index status, each operator's handbook, demo centres with and without a handbook, and a count of centres' own uploaded chunks |
+| `get_index_coverage` | Policy index: chunks with and without embeddings, vector index status, each operator's handbook, each demo centre with its operator (from the open data) and, if its handbook is indexed, the operator it is filed under, and a count of centres' own uploaded chunks |
 
 **What it never returns:** questions, answers, notes, file names, child or parent details, centres' own documents, or the connection string. Each tool only calls a function in `server/adminSummary.ts`, which reads only the listed fields and filters them again. There are no write tools.
 
@@ -34,9 +34,11 @@ Which database holds what (as CareQ is set up: locally `MONGODB_DB=careq_local`,
 | `MAINTAINER_EVAL_DB` | `careq_local` | `evalSummaries` | `npm run eval` / `npm run eval:redteam` on your machine |
 | `MAINTAINER_POLICY_DB` | `careq_dev` | `policyChunks` | `npm run build:index` |
 
+`npm run eval` and `npm run eval:redteam` save a summary after each run. For runs from before that, `npm run backfill:eval-summaries` saves the latest saved run of each kind once (no Gemini calls; `--dry-run` to preview; a run already saved is skipped). The red-team run's length and configured models weren't kept, so they stay empty.
+
 ## 2. Add it to Claude Desktop (Windows)
 
-Claude Desktop → Settings → Developer → **Edit Config** opens `claude_desktop_config.json` (usually `%APPDATA%\Claude\claude_desktop_config.json`). Add the `careq-maintainer` entry, keeping any servers already there, then restart Claude Desktop:
+Claude Desktop → Settings → Developer → **Edit Config** opens `claude_desktop_config.json`. Open it this way: where the file lives depends on how Claude Desktop was installed (e.g. `%APPDATA%\Claude\` for one install, a folder under `%LOCALAPPDATA%` for another). Add the `careq-maintainer` entry, keeping any servers already there, then restart Claude Desktop:
 
 ```json
 {

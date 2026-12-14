@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fallbackSummary, health, indexCoverage, latestEvalSummary, MAX_DAYS } from './adminSummary';
 import { NOW, PRIVATE, assertNoPrivateText, fakeSources } from './adminSummary.testkit';
+import { DEMO_CENTRES, DEMO_CENTRE_NAME } from '../src/data/demoCentres';
 
 test('fallbackSummary: counts by feature, flow, step, cause, model and day; no private text', async () => {
   const s = await fallbackSummary(fakeSources(), { now: NOW });
@@ -43,17 +44,25 @@ test('latestEvalSummary: newest per kind, through the label and number filters; 
   assertNoPrivateText(all);
 });
 
-test('indexCoverage: counts, demo centres with and without a handbook; uploads only as a count', async () => {
+test('indexCoverage: counts, demo centres with their operator, with and without a handbook; uploads only as a count', async () => {
   const c = await indexCoverage(fakeSources(), [
-    { id: 'on-00576', name: 'Jesse Ketchum' },
-    { id: 'on-0002899', name: 'Wellesley' },
+    { id: 'on-00576', name: 'Jesse Ketchum', operator: 'Toronto Early Learning & Child Care Services (City of Toronto)' },
+    { id: 'on-0002899', name: 'Wellesley', operator: 'Child Development Institute (CDI Early Learning Centres)' },
     { id: 'careq-demo', name: 'CareQ Demo Centre' },
   ]);
   assert.equal(c.vectorIndex, 'ready');
   assert.deepEqual(c.chunks, { total: 570, withEmbedding: 568, withoutEmbedding: 2 });
   assert.equal(c.provincialChunks, 500);
   assert.deepEqual(c.operators.map((o) => o.operator), ['Child Development Institute', 'City of Toronto Children’s Services']);
-  assert.deepEqual(c.demoCentres, { withHandbook: ['Jesse Ketchum', 'Wellesley'], withoutHandbook: ['CareQ Demo Centre'] }); // its upload doesn't count
+  // Each centre's operator from its own data; indexedUnder shows what the index says (the fixtures file Jesse
+  // Ketchum under another operator, which is exactly what this makes visible)
+  assert.deepEqual(c.demoCentres, {
+    withHandbook: [
+      { centre: 'Jesse Ketchum', operator: 'Toronto Early Learning & Child Care Services (City of Toronto)', indexedUnder: ['Child Development Institute'] },
+      { centre: 'Wellesley', operator: 'Child Development Institute (CDI Early Learning Centres)', indexedUnder: ['City of Toronto Children’s Services'] },
+    ],
+    withoutHandbook: [{ centre: 'CareQ Demo Centre', operator: 'none (fictional centre)' }], // its upload doesn't count
+  });
   assert.equal(c.centreUploadChunks, 5);
   assertNoPrivateText(c);
   assert.equal((await indexCoverage(fakeSources({ vectorIndexStatus: async () => { throw new Error('not allowed'); } }))).vectorIndex, 'unknown');
@@ -95,4 +104,14 @@ test('health with CAREQ_HEALTH_URL: only the listed fields and values from /api/
   assert.deepEqual(unreachable.liveApp, { reachable: false, reason: 'unreachable' });
   const html = await health(fakeSources(), { healthUrl: 'https://x.example', fetch: async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError('html'); } }) });
   assert.deepEqual(html.liveApp, { reachable: false, reason: 'HTTP 502' });
+});
+
+test('indexCoverage: every real demo centre shows its operator; only the fictional one has none', async () => {
+  const c = await indexCoverage(fakeSources());
+  const all = [...c.demoCentres.withHandbook, ...c.demoCentres.withoutHandbook];
+  assert.equal(all.length, DEMO_CENTRES.length);
+  for (const d of all) {
+    if (d.centre === DEMO_CENTRE_NAME) assert.equal(d.operator, 'none (fictional centre)');
+    else assert.ok(d.operator && d.operator !== 'none (fictional centre)', `${d.centre}: no operator`);
+  }
 });
