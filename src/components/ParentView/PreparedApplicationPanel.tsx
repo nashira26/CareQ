@@ -203,10 +203,17 @@ export const PreparedApplicationPanel: React.FC<Props> = ({
                       )}
                     </div>
                   </div>
-                  {c.matchedDocument && (
-                    <p className="text-xs text-cq-sage-ink flex items-center gap-1">
-                      <FileCheck2 className="w-3.5 h-3.5" /> Matched document: {c.matchedDocument}
+                  {c.matchedDocument && c.status === 'needs parent check' ? (
+                    // The file name may fit more than one requirement: the parent decides
+                    <p className="text-xs text-cq-lilac-ink-2 flex items-center gap-1">
+                      <FileCheck2 className="w-3.5 h-3.5" /> Possible match: {c.matchedDocument}
                     </p>
+                  ) : (
+                    c.matchedDocument && (
+                      <p className="text-xs text-cq-sage-ink flex items-center gap-1">
+                        <FileCheck2 className="w-3.5 h-3.5" /> Matched document: {c.matchedDocument}
+                      </p>
+                    )
                   )}
                   {c.status === 'needs parent check' && (
                     <label className="flex items-center gap-2 text-xs text-cq-lilac-ink-2 cursor-pointer">
@@ -219,7 +226,9 @@ export const PreparedApplicationPanel: React.FC<Props> = ({
                           })
                         }
                       />
-                      I confirm this applies to us (CareQ can&apos;t check this)
+                      {c.matchedDocument
+                        ? `I confirm ${c.matchedDocument} is for this item`
+                        : <>I confirm this applies to us (CareQ can&apos;t check this)</>}
                     </label>
                   )}
                   <blockquote className="flex gap-2 border-l-2 border-cq-sage-line-2 pl-2.5 text-xs italic text-cq-muted">

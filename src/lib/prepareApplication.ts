@@ -37,6 +37,7 @@ export interface ChecklistItem {
   requirement: string;
   sourceSentence: string;
   status: ChecklistStatus;
+  /** ready: the uploaded file. needs parent check: a file whose name may fit, for the parent to confirm. */
   matchedDocument?: string;
   /** Where the requirement comes from, e.g. "Parent Handbook (March 2026), PDF p.13" (from the centre's confirmed data, never the model). */
   citation?: string;
@@ -193,17 +194,38 @@ const groupsOf = (s: string) => {
   return new Set(SYNONYMS.map((g, i) => (g.some((w) => t.has(w)) ? i : -1)).filter((i) => i >= 0));
 };
 
-/** The uploaded document for a requirement: attached to it, or clearly matching by keywords. */
-export function matchDocument(requirement: string, documents: PrepareInput['documents']): string | undefined {
-  const attached = documents.find((d) => d.attachedTo.toLowerCase() === requirement.toLowerCase());
-  if (attached) return attached.fileName;
+/** Every topic of the requirement appears in the file name (e.g. "immunization"); no topic, no match. */
+const namesTopicsOf = (requirement: string, fileName: string) => {
   const want = groupsOf(requirement);
-  if (!want.size) return undefined;
-  // Every topic of the requirement must appear in the file name (e.g. "immunization" AND nothing else needed)
-  return documents.find((d) => {
-    const have = groupsOf(d.fileName);
-    return [...want].every((g) => have.has(g));
-  })?.fileName;
+  const have = groupsOf(fileName);
+  return want.size > 0 && [...want].every((g) => have.has(g));
+};
+
+/**
+ * A file for one requirement, without the model. clear: the parent attached it to this requirement, or
+ * its name fits this requirement and no other in `requirements` (the centre's list). A name that also
+ * fits another requirement is not clear (the item becomes "needs parent check"). A file the parent
+ * attached to a different requirement is never matched by name.
+ */
+export function documentMatch(
+  requirement: string,
+  documents: PrepareInput['documents'],
+  requirements: string[] = [requirement]
+): { fileName: string; clear: boolean } | undefined {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const attached = documents.find((d) => same(d.attachedTo, requirement));
+  if (attached) return { fileName: attached.fileName, clear: true };
+  const candidates = documents.filter((d) => !d.attachedTo && namesTopicsOf(requirement, d.fileName));
+  const others = requirements.filter((r) => !same(r, requirement));
+  const clear = candidates.find((d) => !others.some((r) => namesTopicsOf(r, d.fileName)));
+  if (clear) return { fileName: clear.fileName, clear: true };
+  return candidates[0] ? { fileName: candidates[0].fileName, clear: false } : undefined;
+}
+
+/** The file that clearly belongs to a requirement (see documentMatch), if any. */
+export function matchDocument(requirement: string, documents: PrepareInput['documents'], requirements: string[] = [requirement]): string | undefined {
+  const m = documentMatch(requirement, documents, requirements);
+  return m?.clear ? m.fileName : undefined;
 }
 
 /**
@@ -271,10 +293,11 @@ export function prepareFallback(input: PrepareInput): PrepareResult {
   const checklist: ChecklistItem[] = input.requirements.map(({ requirement, sourceSentence }) => {
     const ruled = ruleItem(input, requirement, sourceSentence);
     if (ruled) return ruled;
-    const doc = matchDocument(requirement, input.documents);
-    return doc
-      ? { requirement, sourceSentence, status: 'ready', matchedDocument: doc, setBy: 'rules' }
-      : { requirement, sourceSentence, status: 'missing', setBy: 'rules' };
+    // "ready" only for a clear match; a file name that fits more than one requirement is left to the parent
+    const doc = documentMatch(requirement, input.documents, input.requirements.map((r) => r.requirement));
+    if (doc?.clear) return { requirement, sourceSentence, status: 'ready', matchedDocument: doc.fileName, setBy: 'rules' };
+    if (doc) return { requirement, sourceSentence, status: 'needs parent check', matchedDocument: doc.fileName, setBy: 'rules' };
+    return { requirement, sourceSentence, status: 'missing', setBy: 'rules' };
   });
   const fields = profileFields(input);
   return { fields, checklist: withCitations(input, checklist), missingItems: computeMissingItems(fields, checklist), noteToCentre: templateNote(input) };

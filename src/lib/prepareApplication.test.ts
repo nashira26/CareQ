@@ -60,6 +60,51 @@ test('matchDocument: attached first, then clear keyword match only', () => {
   assert.equal(matchDocument('Emergency Contact Authorization', input.documents), undefined);
 });
 
+/** Harmony Child Care Centre's confirmed requirements (seed data, on-03394), and the eval's file names. */
+const HARMONY: PrepareInput = {
+  ...input,
+  centreName: 'Harmony Child Care Centre',
+  documents: [
+    { fileName: 'registration-forms-including-the-medical.pdf', attachedTo: '' },
+    { fileName: 'family-vacation-photo.jpg', attachedTo: '' },
+  ],
+  requirements: [
+    'Registration forms, including the medical',
+    'First payment of care',
+    'Immunization Information Form & copy of Yellow Immunization Card',
+    'Emergency Contact Information Form',
+    'Medical and Health Care Information Form',
+  ].map((requirement) => ({ requirement, sourceSentence: `${requirement}.` })),
+};
+
+test('fallback, Harmony: a file name that fits two requirements is never "ready", only a possible match to confirm', () => {
+  // "medical" is in the file name and in both requirements: before, both items were "ready" from one file
+  const r = prepareFallback(HARMONY);
+  assert.deepEqual(
+    r.checklist.map((c) => [c.requirement, c.status, c.matchedDocument ?? null]),
+    [
+      ['Registration forms, including the medical', 'needs parent check', 'registration-forms-including-the-medical.pdf'],
+      ['First payment of care', 'missing', null],
+      ['Immunization Information Form & copy of Yellow Immunization Card', 'missing', null],
+      ['Emergency Contact Information Form', 'missing', null],
+      ['Medical and Health Care Information Form', 'needs parent check', 'registration-forms-including-the-medical.pdf'],
+    ]
+  );
+  assert.ok(r.missingItems.includes('Confirm: Medical and Health Care Information Form'));
+  assert.equal(centreStatusLabel(r.checklist[4]), 'Needs parent check · not confirmed by parent');
+});
+
+test('fallback, Harmony: attached by the parent is "ready" for that item only; a name that fits one item only is "ready"', () => {
+  const attached = prepareFallback({
+    ...HARMONY,
+    documents: [{ fileName: 'registration-forms-including-the-medical.pdf', attachedTo: 'Registration forms, including the medical' }],
+  });
+  assert.deepEqual(attached.checklist.map((c) => c.status), ['ready', 'missing', 'missing', 'missing', 'missing']); // never matched by name to another item
+  const clear = prepareFallback({ ...HARMONY, documents: [{ fileName: 'yellow-immunization-card.pdf', attachedTo: '' }] });
+  assert.deepEqual(clear.checklist.map((c) => c.status), ['missing', 'missing', 'ready', 'missing', 'missing']);
+  assert.equal(clear.checklist[2].matchedDocument, 'yellow-immunization-card.pdf');
+});
+
 test('fallback: ready / missing / needs parent check, template note, missing items', () => {
   const r = prepareFallback(input);
   assert.deepEqual(r.checklist.map((c) => c.status), ['ready', 'ready', 'missing', 'needs parent check']);

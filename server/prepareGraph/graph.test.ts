@@ -124,6 +124,26 @@ test('rewrite: a new note through the same guardrails, then paused again', async
   assert.equal(await prepareRunState(graph, APP), 'awaiting approval');
 });
 
+test('Harmony, match step fails: the shared fallback rule, so one file that fits two requirements is "ready" for neither', async () => {
+  const harmony = {
+    ...body(),
+    documents: [
+      { fileName: 'registration-forms-including-the-medical.pdf', attachedTo: '' },
+      { fileName: 'family-vacation-photo.jpg', attachedTo: '' },
+    ],
+    requirements: ['Registration forms, including the medical', 'First payment of care', 'Medical and Health Care Information Form'].map((requirement) => ({
+      requirement,
+      sourceSentence: `${requirement}.`,
+    })),
+  };
+  const { graph } = setup({ match: 'timeout' });
+  const run = (await captureLogs(() => startPrepare(graph, { applicationId: APP, accountId: OWNER, body: harmony }))).result;
+  assert.equal(run.status, 'awaiting approval');
+  if (run.status !== 'awaiting approval') return;
+  assert.deepEqual(run.result.checklist, prepareFallback(sanitizePrepareInput(harmony)!).checklist); // the custom flow's fallback
+  assert.deepEqual(run.result.checklist.map((c) => c.status), ['needs parent check', 'missing', 'needs parent check']);
+});
+
 test('fallback on a timeout gives the custom flow\'s result; the log line has the failure type only', async () => {
   const rules = prepareFallback(input());
 
