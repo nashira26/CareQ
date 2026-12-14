@@ -19,6 +19,7 @@ const TEST_DB = 'careq_test';
 const skip = !process.env.MONGODB_URI;
 let server: Server;
 let base = '';
+const afterSubmitCalls: string[] = []; // the afterSubmit hook (PREPARE_FLOW=langgraph deletes a paused run there)
 
 before(async () => {
   if (skip) return;
@@ -30,7 +31,15 @@ before(async () => {
   app.use(express.json({ limit: '10mb' }));
   app.use(
     '/api',
-    createDataApi({ allowReset: true, resetToken: 'test-token', areas: (torontoAreas as { areas: Area[] }).areas, fsa: fsaCentroids as FsaCentroids })
+    createDataApi({
+      allowReset: true,
+      resetToken: 'test-token',
+      areas: (torontoAreas as { areas: Area[] }).areas,
+      fsa: fsaCentroids as FsaCentroids,
+      afterSubmit: async (id) => {
+        afterSubmitCalls.push(id);
+      },
+    })
   );
   server = app.listen(0);
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -84,9 +93,13 @@ test('scoping over HTTP: parents and centres only reach their own data', { skip 
   assert.equal(created.status, 201);
   const appId = created.json.id as string;
   assert.equal((await alex('POST', `/applications/${appId}/submit`)).status, 200);
+  assert.deepEqual(afterSubmitCalls, [appId]); // after a successful submit only
 
   // A parent can't read or change another parent's application (403)
   assert.equal((await priya('POST', `/applications/${appId}/withdraw`)).status, 403);
+  assert.equal((await priya('POST', `/applications/${appId}/submit`)).status, 403);
+  assert.equal((await alex('POST', `/applications/${appId}/submit`)).status, 403); // already sent
+  assert.deepEqual(afterSubmitCalls, [appId]); // refused submits don't call it
   const priyaDraft = await priya('POST', '/applications', { centreId: 'on-07205' });
   assert.equal(priyaDraft.status, 201);
   const priyaDraftId = priyaDraft.json.id as string;

@@ -183,6 +183,18 @@ test('approve after the application was sent another way: 409, and the run is de
   assert.equal(await prepareRunState(one.graph, draft.id), 'none');
 });
 
+test('sent with the normal submit: forgetRun deletes the paused run; another application\'s run is kept', async () => {
+  const { repo, world, draft, owner, startBody, one } = await setup();
+  await call(one.handlers, 'start', owner, startBody());
+  const other = world.applications.find((a) => a.id !== draft.id)!;
+  await submitApplication(repo, actorOf(owner), draft.id); // the footer's "Approve and send" after a refresh
+  await one.handlers.forgetRun(other.id); // a different application: this run stays
+  assert.equal(await prepareRunState(one.graph, draft.id), 'awaiting approval');
+  await one.handlers.forgetRun(draft.id);
+  assert.equal(await prepareRunState(one.graph, draft.id), 'none');
+  await one.handlers.forgetRun(draft.id); // no run: nothing to do, no error
+});
+
 test('PREPARE_FLOW: custom by default; langgraph only when asked; anything else is custom', async () => {
   await captureLogs(async () => {
     assert.equal(prepareFlowName(undefined), 'custom');

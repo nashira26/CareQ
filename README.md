@@ -37,6 +37,47 @@ flowchart LR
 
 The six AI tools and their guardrails, the agent's rules and the ingestion steps are described in [docs/DETAILS.md](docs/DETAILS.md#where-ai-is-used).
 
+## Prepare with AI
+
+Prepare with AI fills in an application from the family profile, checks the parent's documents against the centre's confirmed requirements and drafts a short note to the centre. The parent reviews and edits the draft before anything is sent.
+
+There are two flows with the same guardrails (`src/lib/prepareApplication.ts`) and the same result:
+
+- **Custom (the default):** one Gemini call in `server.ts`.
+- **LangGraph:** a graph in `server/prepareGraph/`, chosen with `PREPARE_FLOW=langgraph` (needs MongoDB).
+
+```mermaid
+flowchart LR
+  L[load] --> M[match] --> C[check] --> D[draft] --> P{{pause for<br/>parent approval}}
+  P -->|Approve and submit| S[submit]
+  P -->|Discard| X[cancelled]
+```
+
+1. **Load:** the application must be the signed-in parent's own draft.
+2. **Match:** Gemini matches files not yet attached to the requirements still open (skipped when there are none).
+3. **Check:** rules set every item they can decide: an attached file or "done" is ready, "if applicable" items can be not applicable, items due once a space is confirmed are due later, and conditions are left for the parent to confirm. Gemini's matches only fill in the rest.
+4. **Draft:** Gemini writes the note. It must be in the parent's voice, without ranking or priority words, and at most 80 words; otherwise a template note is used.
+5. **Pause:** the run waits for the parent, who can approve and submit or discard it.
+6. **Submit:** runs only after the parent who owns the application approves. It sends the draft as the parent last saved it on screen.
+
+If a Gemini step fails or times out, that step uses the same rule-based result as the custom flow.
+
+**Nothing is submitted without the parent's approval.** The run stops before submitting and goes on only when the signed-in parent who owns the application approves; the submit step checks the approval again.
+
+**Saved progress** (MongoDB, `prepare_checkpoints` and `prepare_checkpoint_writes`) holds only IDs, statuses and the draft note. A run is deleted once it is submitted or discarded, and otherwise expires after 7 days.
+
+**Evaluation** (`npm run eval -- --only=prepare`: 8 demo centres × 3 cases per flow, with no documents, with a matching file plus a decoy, and with items the parent marked; one run, real Gemini calls, caching off). Full report in [`eval/prepare-flows.md`](eval/prepare-flows.md).
+
+| Check | Custom | LangGraph |
+| --- | --- | --- |
+| "Ready" without a matching document | 0 | 0 |
+| Checklist items outside the centre's confirmed list | 0 | 0 |
+| Items the parent marked (done, not applicable, due later) kept | 10/10 | 10/10 |
+| Notes that pass the note guardrails | 24/24 | 24/24 |
+| Rule-based fallbacks | 1 (Gemini busy, HTTP 503) | 0 |
+| Sent without the parent's approval | – | 0 (24 runs paused, then discarded) |
+| Server time, median | 1.7 s | 4.1 s |
+
 ## Results
 
 Measured with the evaluation suite in `eval/` (hand-labelled questions, requirement labels and tone messages; real Gemini calls, caching off). Full report in [`eval/results.md`](eval/results.md).
@@ -125,7 +166,7 @@ The Claude Desktop configuration is in [docs/DETAILS.md](docs/DETAILS.md#connect
 ## Project structure
 
 - `server.ts`: Express server, Gemini endpoints, health, production static serving
-- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), ingestion (`ingest.ts`), the MCP server (`mcpServer.ts`)
+- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP server (`mcpServer.ts`)
 - `src/lib/service.ts`, `src/lib/access.ts`: everything users can do and who may do it (shared by the server and local mode)
 - `src/lib/rankCentres.ts`: centre search ranking
 - `src/components/ParentView/`, `src/components/CentreView/`: the two portals

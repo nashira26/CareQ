@@ -292,7 +292,7 @@ export function isFirstPerson(note: string, parentFirstName: string): boolean {
   return !new RegExp(`\\b${name}(\\s+\\w+)?\\s+(is|would|has|wants|will|needs)\\b`, 'i').test(note);
 }
 
-const FORBIDDEN_NOTE = /\b(priority|prioriti[sz]e|other famil|rank|ranking|queue position|waitlist position|jump)\b/i;
+export const FORBIDDEN_NOTE = /\b(priority|prioriti[sz]e|other famil|rank|ranking|queue position|waitlist position|jump)\b/i;
 
 /**
  * The checklist from the model's proposals, with every guardrail: exactly the input requirements, in

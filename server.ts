@@ -124,6 +124,9 @@ async function startServer() {
         resetToken: RESET_TOKEN,
         areas: (torontoAreas as { areas: Area[] }).areas,
         fsa: fsaCentroids as FsaCentroids,
+        // PREPARE_FLOW=langgraph: a normal submit also deletes a paused run for that application
+        // (prepareGraphFlow is created further down, before the server starts listening)
+        afterSubmit: (applicationId) => prepareGraphFlow?.forgetRun(applicationId) ?? Promise.resolve(),
       })
     );
     // Connect once at startup (reused for every request); seed automatically if the database is empty

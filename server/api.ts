@@ -130,6 +130,8 @@ interface Ctx {
   resetToken?: string;
   areas: Area[];
   fsa: FsaCentroids;
+  /** After a successful submit (the parent owns the application): e.g. delete a paused "Prepare with AI" run. */
+  afterSubmit?: (applicationId: string) => Promise<void>;
 }
 
 type AuthedRequest = Request & { account?: AccountRecord | null; actor?: Actor };
@@ -302,6 +304,7 @@ export function createDataApi(ctx: Ctx): Router {
   }));
   r.post('/applications/:id/submit', ...act(async (req, res) => {
     await svc.submitApplication(repo(), req.actor!, req.params.id);
+    await ctx.afterSubmit?.(req.params.id);
     res.json(await snapshotFor(req));
   }));
   r.post('/applications/:id/withdraw', ...act(async (req, res) => {

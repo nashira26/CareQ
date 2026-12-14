@@ -180,7 +180,15 @@ export function prepareGraphHandlers(deps: PrepareFlowDeps) {
     }
   }
 
-  return { start, resume };
+  /**
+   * After the application was sent with the normal submit (the caller already checked the parent owns it):
+   * deletes its run, if one is paused, so nothing unused is left (e.g. after a page refresh).
+   */
+  async function forgetRun(applicationId: string) {
+    await forget(prepareThreadId(applicationId));
+  }
+
+  return { start, resume, forgetRun };
 }
 
 /**
@@ -213,6 +221,15 @@ export function createPrepareGraphFlow(opts: {
     resume: async (req: Request, res: Response) => {
       const h = await handlers();
       return h ? h.resume(req, res) : dbUnavailable(res);
+    },
+    /** Never throws: the application is already submitted, and the run would expire anyway. */
+    forgetRun: async (applicationId: string) => {
+      try {
+        const h = await handlers();
+        if (h) await h.forgetRun(applicationId);
+      } catch {
+        console.warn('[prepare-graph] could not delete a finished run');
+      }
     },
   };
 }
