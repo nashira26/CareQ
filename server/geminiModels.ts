@@ -84,6 +84,22 @@ export type GeminiResult = { response: GenerateContentResponse; modelUsed: strin
 export type Generate = (label: string, params: GeminiParams) => Promise<GeminiResult>;
 
 /**
+ * The model that failed last for an error createGenerate threw (for the fallback events). A WeakMap:
+ * it never keeps an error alive, so entries go when the error is garbage-collected.
+ */
+const failedModels = new WeakMap<object, string>();
+const noteFailedModel = (err: unknown, model: string) => {
+  if (err && typeof err === 'object') failedModels.set(err, model);
+  return err;
+};
+/** A Gemini failure as a fallback cause: timeout, HTTP <code> or error. */
+export const geminiCause = (err: unknown): string =>
+  err instanceof GeminiTimeoutError ? 'timeout' : err instanceof ApiError && typeof err.status === 'number' ? `HTTP ${err.status}` : 'error';
+/** The model that failed last for this error, or null (not from createGenerate, or not an object). */
+export const failedModelOf = (err: unknown): string | null =>
+  err && typeof err === 'object' ? failedModels.get(err) ?? null : null;
+
+/**
  * generateWithTimeout over one callModel, with its own response cache. Used by every single-call AI
  * endpoint in server.ts and by the Prepare graph; moved unchanged from server.ts. When it throws, the
  * caller uses its non-AI fallback.
@@ -107,12 +123,16 @@ export function createGenerate(callModel: CallModel, cacheOff = AI_CACHE_OFF): G
     try {
       response = await callModel(label, primary, params, timeoutFor(label));
     } catch (err) {
-      if (!isRetryable(err)) throw err;
+      if (!isRetryable(err)) throw noteFailedModel(err, primary);
       const status = err instanceof ApiError ? `HTTP ${err.status}` : 'timeout';
       console.warn(`[gemini] ${label}: ${primary} failed (${status}); retrying with ${backup}`);
       modelUsed = backup;
       why = `backup: ${primary} ${status}`;
-      response = await callModel(label, backup, params, GEMINI_FALLBACK_TIMEOUT_MS);
+      try {
+        response = await callModel(label, backup, params, GEMINI_FALLBACK_TIMEOUT_MS);
+      } catch (backupErr) {
+        throw noteFailedModel(backupErr, backup);
+      }
     }
     console.log(`[gemini] ${label}: answered by ${modelUsed} (${why}) in ${Date.now() - started}ms`);
 

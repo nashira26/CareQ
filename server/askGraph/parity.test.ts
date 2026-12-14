@@ -17,6 +17,7 @@ import { MemoryQueryStore, RetrieverDeps, StoredChunk, memoryChunkSource } from 
 import { createAskModel } from '../askWiring';
 import { CallModel, GeminiTimeoutError } from '../geminiModels';
 import { runAskGraph } from './graph';
+import { setFallbackSink } from '../fallbackEvents';
 import { NUDGE_TEXT } from './nodes';
 import type { AskRun, ChatLike } from './state';
 
@@ -355,4 +356,41 @@ test('the eval runners (scripts/askDirect.currentAgent, server/askGraph/runner.g
 test("the graph's nudge text is runAskAgent's, word for word", () => {
   const source = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'askAgent.ts'), 'utf8');
   assert.ok(source.includes(`text: '${NUDGE_TEXT}'`), 'NUDGE_TEXT must match the message in server/askAgent.ts');
+});
+
+// ---------------- Fallback events (server/fallbackEvents.ts) ----------------
+
+test('fallback events: one per agent, with flow, cause and the backup model; no question text', async () => {
+  const events: Record<string, unknown>[] = [];
+  setFallbackSink(() => ({ insertOne: async (doc: Record<string, unknown>) => (events.push(doc), {}) }) as never);
+  try {
+    const r = await both({ question: Q_WITHDRAW, centreId: JK, steps: [search('withdraw notice'), { fail: 'timeout' }, { fail: 503 }] });
+    await new Promise((res) => setTimeout(res, 0));
+    assert.equal(r.graph.aiMode, 'fallback');
+    assert.deepEqual(
+      events.map(({ at: _at, ...e }) => e),
+      [
+        { feature: 'ask', flow: 'custom', step: null, cause: 'HTTP 503', model: BACKUP },
+        { feature: 'ask', flow: 'langgraph', step: null, cause: 'HTTP 503', model: BACKUP },
+      ]
+    );
+    assert.ok(!JSON.stringify(events).includes(Q_WITHDRAW));
+  } finally {
+    setFallbackSink(null);
+  }
+});
+
+test('fallback events: recording that throws changes nothing in either agent', async () => {
+  const c = { question: Q_WITHDRAW, centreId: JK, steps: [search('withdraw notice'), { fail: 'timeout' as const }, { fail: 503 as const }] };
+  const plain = await both(structuredClone(c));
+  setFallbackSink(() => ({ insertOne: () => { throw new Error('database down'); } }) as never);
+  try {
+    const quiet = console.warn;
+    console.warn = () => {};
+    const broken = await both(structuredClone(c)).finally(() => (console.warn = quiet));
+    assert.deepEqual(broken.current, plain.current);
+    assert.deepEqual(broken.graph, plain.graph);
+  } finally {
+    setFallbackSink(null);
+  }
 });

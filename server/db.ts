@@ -17,6 +17,7 @@ import {
   buildSeedWorld,
 } from '../src/lib/world';
 import { assertNotPolicyWrite } from './dbNames';
+import { FALLBACK_EVENTS, FALLBACK_TTL_DAYS } from './fallbackEvents';
 
 export const bcryptHasher: PasswordHasher = {
   hash: (p) => bcrypt.hash(p, 10),
@@ -116,6 +117,11 @@ export async function ensureIndexes(db: Db) {
     ]),
     db.collection('notifications').createIndexes([{ key: { id: 1 }, unique: true }, { key: { recipientId: 1, createdAt: -1 } }]),
     db.collection('supportRequests').createIndexes([{ key: { id: 1 }, unique: true }, { key: { submittedByAccountId: 1 } }]),
+    // Ask and Prepare fallbacks (server/fallbackEvents.ts): deleted FALLBACK_TTL_DAYS after they happened
+    db.collection(FALLBACK_EVENTS).createIndexes([
+      { key: { at: 1 }, expireAfterSeconds: FALLBACK_TTL_DAYS * 24 * 60 * 60 },
+      { key: { feature: 1, at: -1 } },
+    ]),
     // Sessions expire automatically 7 days after creation (expiresAt)
     db.collection('sessions').createIndexes([
       { key: { tokenHash: 1 }, unique: true },

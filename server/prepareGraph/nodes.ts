@@ -16,7 +16,8 @@ import {
   sanitizePrepareInput,
   type PrepareInput,
 } from '../../src/lib/prepareApplication';
-import { GeminiTimeoutError, type GeminiParams } from '../geminiModels';
+import { GeminiTimeoutError, failedModelOf, geminiCause, type GeminiParams } from '../geminiModels';
+import { recordFallback } from '../fallbackEvents';
 import type { PrepareDeps, PrepareGraphState, PrepareGraphUpdate } from './state';
 
 /** Gemini label: the same models and time limits as the custom flow (modelsFor('prepare-application')). */
@@ -123,6 +124,7 @@ export const match = (deps: PrepareDeps) => async (s: PrepareGraphState, config:
     const parsed = JSON.parse(response.text || '{}');
     return { proposals: Array.isArray(parsed.checklist) ? parsed.checklist : [], matchMode: 'gemini', failedStep: undefined };
   } catch (err) {
+    recordFallback({ feature: 'prepare', flow: 'langgraph', step: 'match', cause: geminiCause(err), model: failedModelOf(err) });
     return { fallbackReason: failure(err), failedStep: 'match' };
   }
 };
@@ -187,6 +189,7 @@ export const draft = (deps: PrepareDeps) => async (s: PrepareGraphState, config:
     const parsed = JSON.parse(response.text || '{}');
     return { fields: finalizeFields(s.input!, parsed.fields), noteToCentre: finalizeNote(s.input!, parsed.noteToCentre), modelUsed, failedStep: undefined };
   } catch (err) {
+    recordFallback({ feature: 'prepare', flow: 'langgraph', step: 'draft', cause: geminiCause(err), model: failedModelOf(err) });
     return { fallbackReason: failure(err), failedStep: 'draft' };
   }
 };

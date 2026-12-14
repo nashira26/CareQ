@@ -27,6 +27,7 @@ import {
   short,
 } from './shared';
 import type { AskGraphState, AskGraphUpdate, AskRun, ModelSlot } from './state';
+import { askCauseAndModel, recordFallback } from '../fallbackEvents';
 
 /** The run config the server set for this question (centre, retriever, application lookup, models). */
 export const runOf = (config: LangGraphRunnableConfig): AskRun => config.configurable?.run as AskRun;
@@ -284,7 +285,9 @@ export async function fallback(state: AskGraphState, config: LangGraphRunnableCo
     ? { passages: [], mode: state.retrievalMode, apps: state.apps }
     : undefined;
   const reason = state.fallbackReason ?? 'error';
-  logAskFallback(reason, state.fallbackKind ?? reason);
+  const kind = state.fallbackKind ?? reason;
+  logAskFallback(reason, kind);
+  recordFallback({ feature: 'ask', flow: 'langgraph', step: null, ...askCauseAndModel(kind) });
   const result = await askFallback(contextOf(state, runOf(config)), reason, known);
   return { result: { ...result, toolsUsed: [...new Set([...state.toolsUsed, ...result.toolsUsed])] } };
 }

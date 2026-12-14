@@ -14,7 +14,8 @@ import { createDataApi } from './server/api';
 import { connectMongo, ensureIndexes, isEmpty, reseed, mongo, pingMongo, MongoRepo } from './server/db';
 import { AskCache, AskUser, askCacheKey } from './server/askAgent';
 import { RetrieverDeps, StoredChunk, documentCentreIds, geminiQueryEmbedder, UPLOADED_CHUNKS } from './server/retrieval';
-import { AI_CACHE_OFF, GeminiTimeoutError, createCallModel, createGenerate, modelsFor } from './server/geminiModels';
+import { AI_CACHE_OFF, GeminiTimeoutError, createCallModel, createGenerate, failedModelOf, geminiCause, modelsFor } from './server/geminiModels';
+import { FALLBACK_EVENTS, recordFallback, setFallbackSink } from './server/fallbackEvents';
 import { askAgentName, askOnce, buildRetrieverDeps, parentApplicationsLookup } from './server/askWiring';
 import { appDbName, policyDbName } from './server/dbNames';
 import { actorOf, type AccountRecord } from './src/lib/world';
@@ -142,6 +143,8 @@ async function startServer() {
       },
       policyDbName()
     );
+    // Ask and Prepare fallbacks (feature, flow, step, cause, model, time only): written in the background
+    setFallbackSink(() => mongo.db?.collection(FALLBACK_EVENTS) ?? null);
   }
 
   // ---------------- AI endpoints: sign-in (mongo mode) + rate limits ----------------
@@ -563,6 +566,7 @@ ${JSON.stringify(forModel(input))}`,
       return res.json({ success: true, aiMode: 'gemini', modelUsed, ...result });
     } catch (err: unknown) {
       console.warn('Gemini prepare-application error; using rule-based preparation:', err);
+      recordFallback({ feature: 'prepare', flow: 'custom', step: null, cause: geminiCause(err), model: failedModelOf(err) });
       return res.json({
         success: true,
         aiMode: 'fallback',

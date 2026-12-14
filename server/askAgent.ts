@@ -15,6 +15,7 @@
 import type { Content, FunctionCall, FunctionDeclaration, GenerateContentConfig } from '@google/genai';
 import { HELP_FAQS } from '../src/data/helpData';
 import { BF_TORONTO_OPERATOR_ID, BF_TORONTO_SOURCE_NOTE } from '../src/data/policyCoverage';
+import { askCauseAndModel, recordFallback } from './fallbackEvents';
 
 /** Ask CareQ's own wording for a simulated application (unchanged; the app's cards no longer repeat "Simulated"). */
 const reportedLine = (centreName: string, date: string) => `Reported by ${centreName} · Simulated · ${date}`;
@@ -729,7 +730,9 @@ export async function runAskAgent(ctx: AskContext, model: AskModelCall, deadline
     throw new Error('Ask CareQ: no answer after the tool limit');
   } catch (err) {
     const reason = err instanceof AskTimeout || (err as Error)?.name === 'GeminiTimeoutError' || /timed out/i.test((err as Error)?.message ?? '') ? 'timeout' : 'error';
-    logAskFallback(reason, askFailureKind(err, reason));
+    const kind = askFailureKind(err, reason);
+    logAskFallback(reason, kind);
+    recordFallback({ feature: 'ask', flow: 'custom', step: null, ...askCauseAndModel(kind) });
     const result = await askFallback(ctx, reason, passages.size ? { passages: [...passages.values()], mode: st.mode, notice: st.notice, apps: st.apps } : st.apps ? { passages: [], mode: st.mode, apps: st.apps } : undefined);
     return { ...result, toolsUsed: [...new Set([...toolsUsed, ...result.toolsUsed])] };
   }

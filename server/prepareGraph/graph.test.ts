@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemorySaver } from '@langchain/langgraph';
 import { prepareFallback, sanitizePrepareInput } from '../../src/lib/prepareApplication';
+import { setFallbackSink } from '../fallbackEvents';
 import { buildPrepareGraph, prepareRunState, prepareThreadId, resumePrepare, startPrepare, type PrepareGraph } from './graph';
 import { CHILD, NOTE_REQUEST, SETTLED_ITEMS, body, captureLogs, dumpMemorySaver, fakeGemini, leaks, submitSpy, type StepScript } from './testkit';
 
@@ -211,4 +212,33 @@ test('resume after a restart: a new graph with the same saver continues the paus
   assert.equal((await resumePrepare(after.graph, APP, { action: 'approve', by: OWNER })).status, 'submitted');
   assert.equal(before.spy.calls.length, 0);
   assert.equal(after.spy.calls.length, 1);
+});
+
+test('fallback events: match or draft failure recorded with flow and step only; recording that throws changes nothing', async () => {
+  const events: Record<string, unknown>[] = [];
+  setFallbackSink(() => ({ insertOne: async (doc: Record<string, unknown>) => (events.push(doc), {}) }) as never);
+  try {
+    for (const script of [{ match: 'timeout' as const }, { draft: 'error' as const }]) await captureLogs(() => start(setup(script).graph));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(
+      events.map(({ at: _at, ...e }) => e),
+      [
+        { feature: 'prepare', flow: 'langgraph', step: 'match', cause: 'timeout', model: null },
+        { feature: 'prepare', flow: 'langgraph', step: 'draft', cause: 'error', model: null },
+      ]
+    );
+    assert.equal(leaks(JSON.stringify(events)).length, 0);
+  } finally {
+    setFallbackSink(null);
+  }
+
+  const plain = (await captureLogs(() => start(setup({ match: 'timeout' }).graph))).result;
+  setFallbackSink(() => { throw new Error('database down'); });
+  try {
+    const broken = (await captureLogs(() => start(setup({ match: 'timeout' }).graph))).result;
+    assert.equal(broken.status, 'awaiting approval');
+    assert.deepEqual(broken, plain);
+  } finally {
+    setFallbackSink(null);
+  }
 });
