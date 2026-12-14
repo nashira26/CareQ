@@ -5,8 +5,6 @@ import dotenv from 'dotenv';
 import {
   GoogleGenAI,
   Type,
-  ApiError,
-  GenerateContentResponse,
 } from '@google/genai';
 import { sanitizeCriteria, parseSearchFallback } from './src/lib/searchCriteria';
 import { factsSentence } from './src/lib/rankCentres';
@@ -16,7 +14,7 @@ import { createDataApi } from './server/api';
 import { connectMongo, ensureIndexes, isEmpty, reseed, mongo, pingMongo, MongoRepo } from './server/db';
 import { AskCache, AskUser, askCacheKey } from './server/askAgent';
 import { RetrieverDeps, StoredChunk, documentCentreIds, geminiQueryEmbedder, UPLOADED_CHUNKS } from './server/retrieval';
-import { GEMINI_FALLBACK_TIMEOUT_MS, GeminiParams, GeminiTimeoutError, createCallModel, isRetryable, modelsFor } from './server/geminiModels';
+import { AI_CACHE_OFF, GeminiTimeoutError, createCallModel, createGenerate, modelsFor } from './server/geminiModels';
 import { askAgentName, askOnce, buildRetrieverDeps, parentApplicationsLookup } from './server/askWiring';
 import { appDbName, policyDbName } from './server/dbNames';
 import { actorOf, type AccountRecord } from './src/lib/world';
@@ -39,29 +37,9 @@ dotenv.config();
 // Places the search keyword parser recognises: neighbourhoods and districts (districts are search-only)
 const SEARCH_AREAS: Area[] = [...(torontoAreas as { areas: Area[] }).areas, ...(torontoAreas as { districts: Area[] }).districts];
 
-// Models (GEMINI_MODEL, backups, modelsFor) and the single-call wrapper: server/geminiModels.ts
-
-// Max time to wait for Gemini before using the non-AI fallback. Override with GEMINI_TIMEOUT_MS.
-const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 15000;
-/**
- * Per-endpoint first-model time limit: GEMINI_TIMEOUT_MS_<ENDPOINT> (e.g. GEMINI_TIMEOUT_MS_EXTRACT_POLICY_REQUIREMENTS).
- * The centre-side policy readers read long documents with the main model, so they get 30 s by default;
- * everything else keeps GEMINI_TIMEOUT_MS (15 s).
- */
-const ENDPOINT_TIMEOUT_DEFAULTS: Record<string, number> = {
-  'extract-policy-requirements': 30000,
-  'extract-from-documents': 30000,
-};
-const timeoutFor = (endpoint: string) =>
-  Number(process.env[`GEMINI_TIMEOUT_MS_${endpoint.toUpperCase().replace(/-/g, '_')}`]) || ENDPOINT_TIMEOUT_DEFAULTS[endpoint] || GEMINI_TIMEOUT_MS;
+// Models (GEMINI_MODEL, backups, modelsFor), time limits, the response cache and generateWithTimeout: server/geminiModels.ts
 
 const AI_ENDPOINTS = ['extract-policy-requirements', 'extract-from-documents', 'parse-search', 'explain-results', 'prepare-application', 'generate-message', 'check-tone', 'ask-careq'];
-
-// In-memory cache of successful Gemini answers, so repeated demo inputs answer instantly.
-const CACHE_TTL_MS = 30 * 60 * 1000;
-const CACHE_MAX_ENTRIES = 200;
-/** AI_CACHE=off: no response caching at all (Gemini calls and Ask CareQ answers), e.g. for npm run eval. */
-const AI_CACHE_OFF = process.env.AI_CACHE === 'off';
 
 /** Why an endpoint used its fallback: 'timeout' if Gemini took too long, otherwise 'error'. */
 const fallbackReasonFor = (err: unknown): 'timeout' | 'error' =>
@@ -212,49 +190,12 @@ async function startServer() {
     },
   });
 
-  type GeminiResult = { response: GenerateContentResponse; modelUsed: string };
-
-  const geminiCache = new Map<string, GeminiResult & { expiresAt: number }>();
-
   // One call to one model, cut off after timeoutMs (server/geminiModels.ts)
   const callModel = createCallModel(ai);
 
   // Every Gemini call goes through here: cache -> main model -> backup model (once) -> throw.
-  // When this throws, the endpoint uses its non-AI fallback.
-  const generateWithTimeout = async (label: string, params: GeminiParams): Promise<GeminiResult> => {
-    const cacheKey = `${label}|${JSON.stringify(params)}`;
-    const cached = AI_CACHE_OFF ? undefined : geminiCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      console.log(`[gemini] ${label}: cache hit (answered earlier by ${cached.modelUsed})`);
-      return { response: cached.response, modelUsed: cached.modelUsed };
-    }
-    geminiCache.delete(cacheKey);
-
-    const started = Date.now();
-    const { primary, backup } = modelsFor(label);
-    let response: GenerateContentResponse;
-    let modelUsed = primary;
-    let why = 'first model';
-    try {
-      response = await callModel(label, primary, params, timeoutFor(label));
-    } catch (err) {
-      if (!isRetryable(err)) throw err;
-      const status = err instanceof ApiError ? `HTTP ${err.status}` : 'timeout';
-      console.warn(`[gemini] ${label}: ${primary} failed (${status}); retrying with ${backup}`);
-      modelUsed = backup;
-      why = `backup: ${primary} ${status}`;
-      response = await callModel(label, backup, params, GEMINI_FALLBACK_TIMEOUT_MS);
-    }
-    console.log(`[gemini] ${label}: answered by ${modelUsed} (${why}) in ${Date.now() - started}ms`);
-
-    if (AI_CACHE_OFF) return { response, modelUsed };
-    if (geminiCache.size >= CACHE_MAX_ENTRIES) {
-      const oldestKey = geminiCache.keys().next().value;
-      if (oldestKey !== undefined) geminiCache.delete(oldestKey);
-    }
-    geminiCache.set(cacheKey, { response, modelUsed, expiresAt: Date.now() + CACHE_TTL_MS });
-    return { response, modelUsed };
-  };
+  // When this throws, the endpoint uses its non-AI fallback. Shared with the Prepare graph (server/geminiModels.ts).
+  const generateWithTimeout = createGenerate(callModel);
 
   // API 1: Extract policy requirements from pasted text using Gemini
   app.post('/api/extract-policy-requirements', aiGuard('extract-policy-requirements'), async (req: Request, res: Response) => {

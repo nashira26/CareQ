@@ -59,6 +59,73 @@ export const isRetryable = (err: unknown): boolean =>
 export type GeminiParams = Omit<GenerateContentParameters, 'model'>;
 export type CallModel = (label: string, model: string, params: GeminiParams, timeoutMs: number) => Promise<GenerateContentResponse>;
 
+// Max time to wait for Gemini before using the non-AI fallback. Override with GEMINI_TIMEOUT_MS.
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 15000;
+/**
+ * Per-endpoint first-model time limit: GEMINI_TIMEOUT_MS_<ENDPOINT> (e.g. GEMINI_TIMEOUT_MS_EXTRACT_POLICY_REQUIREMENTS).
+ * The centre-side policy readers read long documents with the main model, so they get 30 s by default;
+ * everything else keeps GEMINI_TIMEOUT_MS (15 s).
+ */
+const ENDPOINT_TIMEOUT_DEFAULTS: Record<string, number> = {
+  'extract-policy-requirements': 30000,
+  'extract-from-documents': 30000,
+};
+export const timeoutFor = (endpoint: string) =>
+  Number(process.env[`GEMINI_TIMEOUT_MS_${endpoint.toUpperCase().replace(/-/g, '_')}`]) || ENDPOINT_TIMEOUT_DEFAULTS[endpoint] || GEMINI_TIMEOUT_MS;
+
+// In-memory cache of successful Gemini answers, so repeated demo inputs answer instantly.
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
+/** AI_CACHE=off: no response caching at all (Gemini calls and Ask CareQ answers), e.g. for npm run eval. */
+export const AI_CACHE_OFF = process.env.AI_CACHE === 'off';
+
+export type GeminiResult = { response: GenerateContentResponse; modelUsed: string };
+/** One Gemini answer for an endpoint label: cache -> main model -> backup model (once) -> throw. */
+export type Generate = (label: string, params: GeminiParams) => Promise<GeminiResult>;
+
+/**
+ * generateWithTimeout over one callModel, with its own response cache. Used by every single-call AI
+ * endpoint in server.ts and by the Prepare graph; moved unchanged from server.ts. When it throws, the
+ * caller uses its non-AI fallback.
+ */
+export function createGenerate(callModel: CallModel, cacheOff = AI_CACHE_OFF): Generate {
+  const geminiCache = new Map<string, GeminiResult & { expiresAt: number }>();
+  return async (label, params) => {
+    const cacheKey = `${label}|${JSON.stringify(params)}`;
+    const cached = cacheOff ? undefined : geminiCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      console.log(`[gemini] ${label}: cache hit (answered earlier by ${cached.modelUsed})`);
+      return { response: cached.response, modelUsed: cached.modelUsed };
+    }
+    geminiCache.delete(cacheKey);
+
+    const started = Date.now();
+    const { primary, backup } = modelsFor(label);
+    let response: GenerateContentResponse;
+    let modelUsed = primary;
+    let why = 'first model';
+    try {
+      response = await callModel(label, primary, params, timeoutFor(label));
+    } catch (err) {
+      if (!isRetryable(err)) throw err;
+      const status = err instanceof ApiError ? `HTTP ${err.status}` : 'timeout';
+      console.warn(`[gemini] ${label}: ${primary} failed (${status}); retrying with ${backup}`);
+      modelUsed = backup;
+      why = `backup: ${primary} ${status}`;
+      response = await callModel(label, backup, params, GEMINI_FALLBACK_TIMEOUT_MS);
+    }
+    console.log(`[gemini] ${label}: answered by ${modelUsed} (${why}) in ${Date.now() - started}ms`);
+
+    if (cacheOff) return { response, modelUsed };
+    if (geminiCache.size >= CACHE_MAX_ENTRIES) {
+      const oldestKey = geminiCache.keys().next().value;
+      if (oldestKey !== undefined) geminiCache.delete(oldestKey);
+    }
+    geminiCache.set(cacheKey, { response, modelUsed, expiresAt: Date.now() + CACHE_TTL_MS });
+    return { response, modelUsed };
+  };
+}
+
 /** callModel for one shared client: one call to one model, cut off after timeoutMs. */
 export const createCallModel = (ai: GoogleGenAI): CallModel => {
   // One call to one model, cut off after timeoutMs.
