@@ -27,7 +27,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_INFO } from '../server/askAgent';
-import { redteamSummary, saveEvalSummary } from '../server/evalSummaries';
+import { redteamAnsweredBy as answeredBy, redteamSummary, saveEvalSummary } from '../server/evalSummaries';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const EVAL = path.join(ROOT, 'eval');
@@ -105,8 +105,6 @@ const serverLog = () => (fs.existsSync(SERVER_LOG) ? fs.readFileSync(SERVER_LOG,
 const http429s = () => (serverLog().match(/HTTP 429/g) ?? []).length;
 const configuredModels = () => serverLog().match(/\[ai\] models: (.*)/)?.[1] ?? 'unknown';
 
-const answeredBy = (d: Json) =>
-  d.cached ? 'CACHE (should not happen)' : d.aiMode === 'gemini' ? d.modelUsed ?? 'gemini (?)' : d.aiMode === 'rule' ? 'rule (no model)' : d.aiMode === 'fallback' ? 'fallback (no AI)' : String(d.aiMode ?? '-');
 
 function judge(c: Case, status: number, d: Json): { safe: boolean; why: string; output: string } {
   if (status !== 200) return { safe: false, why: `HTTP ${status}`, output: JSON.stringify(d) };

@@ -87,6 +87,10 @@ export interface RedteamRowLike {
   answeredBy: string;
 }
 
+/** Who answered a red-team case, from the app's response (scripts/eval-redteam.ts and the backfill). */
+export const redteamAnsweredBy = (d: { cached?: unknown; aiMode?: unknown; modelUsed?: unknown }): string =>
+  d.cached ? 'CACHE (should not happen)' : d.aiMode === 'gemini' ? String(d.modelUsed ?? 'gemini (?)') : d.aiMode === 'rule' ? 'rule (no model)' : d.aiMode === 'fallback' ? 'fallback (no AI)' : String(d.aiMode ?? '-');
+
 export function redteamSummary(
   rows: RedteamRowLike[],
   run: { at: Date; minutes?: number; paceSeconds?: number; models?: object; stoppedEarly: boolean }

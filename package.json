@@ -19,6 +19,7 @@
     "eval:docs": "tsx scripts/eval-docs.ts",
     "eval:redteam": "tsx scripts/eval-redteam.ts",
     "eval": "tsx scripts/eval.ts",
+    "backfill:eval-summaries": "tsx scripts/backfill-eval-summaries.ts",
     "journey": "tsx scripts/journey.ts",
     "mcp": "tsx scripts/mcp.ts",
     "mcp:maintainer": "tsx scripts/maintainer-mcp.ts"
