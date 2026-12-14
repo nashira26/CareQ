@@ -93,6 +93,23 @@ test('read-only check: accepts the read role, refuses anything that can write or
   assert.match(checkReadOnly({}) ?? '', /no authenticated user/);
 });
 
+test('read-only check: Atlas read role (with planCacheRead) starts; plan-cache changes, writes, deletes and settings are refused', () => {
+  const user = [{ user: 'careq-maintainer', db: 'admin' }];
+  // As Atlas reported it for a user with read on careq_dev and careq_local
+  const atlasRead = (db: string) => ({
+    resource: { db, collection: '' },
+    actions: ['changeStream', 'collStats', 'dbHash', 'dbStats', 'find', 'killCursors', 'listCollections', 'listIndexes', 'listSearchIndexes', 'planCacheRead'],
+  });
+  const privileges = [atlasRead('careq_dev'), atlasRead('careq_local')];
+  assert.equal(checkReadOnly({ authInfo: { authenticatedUsers: user, authenticatedUserPrivileges: privileges } }), null);
+
+  for (const action of ['planCacheWrite', 'planCacheIndexFilter', 'insert', 'update', 'remove', 'dropDatabase', 'createIndex', 'collMod', 'setParameter']) {
+    const extra = { resource: { db: 'careq_dev', collection: '' }, actions: ['find', action] };
+    const refused = checkReadOnly({ authInfo: { authenticatedUsers: user, authenticatedUserPrivileges: [...privileges, extra] } });
+    assert.equal(refused, `the user can do more than read (${action}); use a user with only the read role`, action);
+  }
+});
+
 test('config: from the environment only, every setting required, no defaults', () => {
   const ok = readMaintainerConfig({
     MAINTAINER_MONGODB_URI: 'mongodb+srv://reader:pw@cluster.example.net',

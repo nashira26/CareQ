@@ -112,7 +112,11 @@ export function readMaintainerConfig(env: Record<string, string | undefined>): {
   return problems.length ? { problems } : { config: { uri, databases, ...(healthUrl ? { healthUrl } : {}) } };
 }
 
-/** The actions MongoDB's built-in read role grants: anything else means the user can change something. */
+/**
+ * The actions MongoDB's built-in read role grants: anything else means the user can change something.
+ * planCacheRead (Atlas's read role has it) only lists cached query plans; planCacheWrite and
+ * planCacheIndexFilter, which change them, are not allowed.
+ */
 export const READ_ACTIONS: ReadonlySet<string> = new Set([
   'changeStream',
   'collStats',
@@ -123,6 +127,7 @@ export const READ_ACTIONS: ReadonlySet<string> = new Set([
   'listCollections',
   'listIndexes',
   'listSearchIndexes',
+  'planCacheRead',
 ]);
 
 interface ConnectionStatus {
