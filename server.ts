@@ -82,7 +82,7 @@ async function startServer() {
   // /api/config tells the browser which one is active, so the Apply tab shows the matching buttons.
   const PREPARE_FLOW_REQUESTED = prepareFlowName();
   const PREPARE_FLOW = PREPARE_FLOW_REQUESTED === 'langgraph' && DATA_MODE === 'mongo' ? 'langgraph' : 'custom';
-  // ASK_AGENT: langgraph (default, server/askGraph/) or custom (the hand-built loop in server/askAgent.ts)
+  // ASK_AGENT: custom (default, the hand-built loop in server/askAgent.ts) or langgraph (server/askGraph/)
   const ASK_AGENT = askAgentName();
 
   const modeInfo = () => ({ dataMode: DATA_MODE, dataModeReason: DATA_MODE_REASON, mongo: DATA_MODE === 'mongo' ? mongo.status : 'not used' });

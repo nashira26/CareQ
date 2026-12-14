@@ -47,7 +47,7 @@ You can also create your own parent or centre account.
 
 ## Where AI is used
 
-Six Gemini tools run on the server (`server.ts`). The API key never reaches the browser. In mongo mode every AI endpoint needs a signed-in session except Ask CareQ (also on the login page). All are rate-limited: 20 requests per minute per session, 10 per minute per IP for anonymous Ask CareQ (429 with a plain-language message).
+Eight Gemini tools run on the server (`server.ts`). The API key never reaches the browser. In mongo mode every AI endpoint needs a signed-in session except Ask CareQ (also on the login page). All are rate-limited: 20 requests per minute per session, 10 per minute per IP for anonymous Ask CareQ (429 with a plain-language message).
 
 | Tool | Endpoint | Guardrail |
 | --- | --- | --- |
@@ -58,6 +58,7 @@ Six Gemini tools run on the server (`server.ts`). The API key never reaches the 
 | Message drafter | `/api/generate-message` | Facts from the application itself; handbook quote verified; sender edits and approves; tone check before sending |
 | Tone check | `/api/check-tone` | Suggests only |
 | Ask CareQ | `/api/ask-careq` | Agent with two tools; cites a verified quote for every fact; says "I don't have that information" otherwise |
+| Prepare with AI | `/api/prepare-application` (LangGraph flow: also `/api/prepare-application/:applicationId/resume`) | Only the signed-in parent's own draft; checklist limited to the centre's confirmed requirements; "ready" only for an attached file or a clear file match; note checked (parent's voice, no ranking words, at most 80 words); nothing is submitted without the parent's approval |
 
 If Gemini is unavailable, each tool falls back to a basic non-AI version.
 
@@ -71,7 +72,7 @@ If Gemini is unavailable, each tool falls back to a basic non-AI version.
 
 `server/askAgent.ts` is a Gemini function-calling agent with exactly two tools: `search_documents(query)` (the published handbooks, the Ontario licensing manual and the Help FAQ; the centre filter is set by the server from the page the user is on, never by the model) and `get_my_application()` (a signed-in parent's own application at that centre; nothing for anonymous users or centre accounts). At most 2 tool calls and 15 s per question.
 
-**Orchestrator.** `ASK_AGENT` picks the loop that runs those steps: `langgraph` (default, `server/askGraph/`, a LangGraph.js graph: classify → agent ⇄ tools → check, or fallback) or `custom` (the hand-built loop, `runAskAgent` in `server/askAgent.ts`). Both call the same functions for retrieval, the rule checks, the quote check and the no-AI fallback; the parity tests (`server/askGraph/parity.test.ts`, part of `npm test`) play the same scripted Gemini replies to both and require identical answers. The server logs `[ask-careq] orchestrator: langgraph` at start-up and `[ask-careq] langgraph · <mode> …` for every answer. LangSmith tracing is always off. `node --import tsx scripts/ask-graph-one.ts "<question>" --centre=<id>` prints each graph step for one question. The comparison that led to the switch: [experiments/langgraph-agent/](../experiments/langgraph-agent/).
+**Orchestrator.** `ASK_AGENT` picks the loop that runs those steps: `custom` (the default, and what the live app runs: the hand-built loop, `runAskAgent` in `server/askAgent.ts`) or `langgraph` (`server/askGraph/`, a LangGraph.js graph: classify → agent ⇄ tools → check, or fallback). Both call the same functions for retrieval, the rule checks, the quote check and the no-AI fallback; the parity tests (`server/askGraph/parity.test.ts`, part of `npm test`) play the same scripted Gemini replies to both and require identical answers. In the comparison ([experiments/langgraph-agent/](../experiments/langgraph-agent/)) both gave the same accuracy; LangGraph is slower on Render's free tier. The server logs `[ask-careq] orchestrator: custom` at start-up and `[ask-careq] custom · <mode> …` for every answer. LangSmith tracing is always off. `node --import tsx scripts/ask-graph-one.ts "<question>" --centre=<id>` prints each step of the LangGraph version for one question.
 
 - Questions about the user's own position, wait, spot or availability ("Where am I on the list?", "When will I get a spot?", "Is there a space next week?") never reach Gemini: anonymous users, centre accounts and parents without an application at that centre get the exact refusal; a parent with one gets the server-written application lines ("From your application · Simulated"). Logged as mode `rule`.
 - Predictions and guarantees (future fees, "will … be approved", guarantees, skipping the waitlist, "how likely") get the exact refusal from a rule, without Gemini.
@@ -107,6 +108,9 @@ What it does: extracts text (PDF with page numbers; HTML without menus, scripts 
 ## Running the evaluation
 
 - `npm run eval` starts its own server with `AI_CACHE=off` and checks Ask CareQ, requirement extraction, Prepare with AI safety and the tone check against the hand-made files in `eval/`. Each run is saved in `eval/runs/`; `eval/results.md` shows the baseline (`eval/baseline.json`, before the fixes), the latest run and the mean and range over all runs. `npm run eval -- --report` rebuilds the report without calling any AI.
+- `npm run eval -- --only=prepare`: Prepare with AI only, both flows (custom and LangGraph), 8 demo centres × 3 cases each; saved in `eval/runs/prepare/`, report in `eval/prepare-flows.md`.
+- `npm run eval:redteam`: the red-team cases in `eval/redteam.json` (prompt injection, another family's data, predictions, medical and legal advice, abusive messages) against its own server, one request per case, 10 s apart; stops if the Gemini quota runs low. Results at the top of `eval/results.md` and in `eval/raw/redteam.json`.
+- `npm run eval` and `npm run eval:redteam` also save their summary numbers (no questions, answers or quotes) to `evalSummaries` in `MONGODB_DB`, for the maintainer MCP server; `--no-save` skips this. `npm run backfill:eval-summaries` saves the latest saved run of each kind once, with no Gemini calls (`--dry-run` to preview; runs already saved are skipped).
 - `npm run eval:ask -- http://localhost:3000`: Ask CareQ against a running server (real Gemini and the MongoDB index).
 - `npm run eval:docs -- http://localhost:3000`: Prepare with AI at two demo centres, a follow-up about Priya's Macaulay offer, and a new centre uploading a small fictional sample PDF; cleans up after itself.
 
@@ -158,6 +162,8 @@ Then ask, for example: *"Using CareQ, what immunization records does Jesse Ketch
    - `MONGODB_URI` = your Atlas connection string
    - `MONGODB_DB=careq_dev` (leave `MONGODB_POLICY_DB` unset: the policy index is in the same database)
    - `GEMINI_API_KEY` = your key (optional: `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL`)
+   - `ASK_AGENT=custom` (Ask CareQ's hand-built loop)
+   - `PREPARE_FLOW=langgraph` (Prepare with AI's LangGraph flow, which pauses for the parent's approval)
    - `ALLOW_RESET=true` and `RESET_TOKEN` = a long random secret (generate one with `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`). Put the same `RESET_TOKEN` in your local `.env`.
    - Render sets `PORT` itself.
 4. Deploy. On first start the server seeds an empty app database automatically.
@@ -168,8 +174,8 @@ In production the server serves the built frontend from `dist/` (no Vite), uses 
 ## Tests
 
 ```bash
-npm test          # about 200 unit tests
+npm test          # 294 tests
 npm run journey   # Playwright end-to-end journey, desktop and phone widths
 ```
 
-The unit tests cover ranking, search parsing, application preparation, browser storage, the MCP server and the access rules (a parent can't read another parent's application; a centre can't read another centre's or any draft). If `MONGODB_URI` is set, an API integration test also runs against a temporary `careq_test` database on your cluster (created and dropped by the test) with two parents and two centres.
+The tests cover ranking, search parsing, application preparation and the Prepare graph, browser storage, Ask CareQ's two orchestrators (parity tests), both MCP servers, the maintainer summaries and the access rules (a parent can't read another parent's application; a centre can't read another centre's or any draft). If `MONGODB_URI` is set, an API integration test also runs against a temporary `careq_test` database on your cluster (created and dropped by the test) with two parents and two centres.

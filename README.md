@@ -5,7 +5,7 @@ Team 38 – Coalesce · 3rd place, WAI Canada Hackathon 2026
 
 CareQ helps parents **find** licensed centres, **apply** with applications prepared to each centre's requirements, **track** status and queue positions reported by centres, manage **offers**, and **communicate** with centres. A lightweight centre view shows the other side of the process. People approve every application and message; the AI never decides who gets a space.
 
-LangGraph comparison (why Ask CareQ now runs on LangGraph): [experiments/langgraph-agent/](experiments/langgraph-agent/)
+LangGraph comparison for Ask CareQ (hand-built loop vs LangGraph): [experiments/langgraph-agent/](experiments/langgraph-agent/)
 
 ## What it does
 
@@ -19,23 +19,28 @@ LangGraph comparison (why Ask CareQ now runs on LangGraph): [experiments/langgra
 flowchart LR
   P[Parent / centre portals<br/>React] -->|REST API, session cookie| S[Express server<br/>access rules, validation, rate limits]
   S --> DB[(MongoDB Atlas<br/>app data)]
-  S --> AG[Ask CareQ agent<br/>LangGraph]
+  S --> AG[Ask CareQ agent<br/>hand-built loop]
   AG -->|search_documents| VS[(Atlas Vector Search<br/>handbook passages)]
   AG -->|get_my_application| DB
   AG <-->|function calling| G[Gemini API]
   AG --> V[Quote check:<br/>every cited quote verified<br/>against the passage]
   V --> P
+  S --> PG[Prepare with AI<br/>LangGraph graph]
+  PG <-->|match files, draft note| G
+  PG -->|paused runs, 7 days<br/>MongoDB checkpointer| DB
   I[Ingestion: PDF/HTML → clean → chunk → embed] --> VS
-  M[MCP server, read-only] --> VS
+  M[Document-search MCP server<br/>read-only] --> VS
+  MM[Maintainer MCP server<br/>read-only: health, fallbacks,<br/>evals, index coverage] -->|counts only| DB
+  MM --> VS
 ```
 
 - **Search ranking is plain code, not AI** (`src/lib/rankCentres.ts`): distance 50, age/program fit 30, languages and checkable extras 20. Demo centres get no bonus.
-- **Ask CareQ** is a Gemini function-calling agent with exactly two tools: `search_documents` (published handbooks, the Ontario licensing manual and the Help FAQ) and `get_my_application` (a signed-in parent's own application). The server, not the model, decides which centre's documents are searched. At most 2 tool calls and 15 s per question. **LangGraph is the default orchestrator** (`server/askGraph/`); `ASK_AGENT=custom` selects the hand-built loop (`server/askAgent.ts`) instead. Both use the same retrieval, rule checks, quote check and fallback, and parity tests check they give the same answers.
+- **Ask CareQ** is a Gemini function-calling agent with exactly two tools: `search_documents` (published handbooks, the Ontario licensing manual and the Help FAQ) and `get_my_application` (a signed-in parent's own application). The server, not the model, decides which centre's documents are searched. At most 2 tool calls and 15 s per question. **The live app runs the hand-built loop** (`server/askAgent.ts`, `ASK_AGENT=custom`, the default); a LangGraph version (`server/askGraph/`) can be selected with `ASK_AGENT=langgraph`. In the comparison both gave the same accuracy, and LangGraph is slower on Render's free tier. Both use the same retrieval, rule checks, quote check and fallback, and parity tests check they give the same answers.
 - **Guardrails live in code:** questions about positions, waits and predictions are answered or refused by a rule before reaching Gemini; every fact carries a citation, and the server drops any sentence whose quote it can't find word for word in the retrieved passage.
-- **Ingestion** turns the handbooks and a 283-page provincial licensing manual into ~800–1,200-character passages split by section heading, embedded with Gemini and stored for vector search.
+- **Ingestion** turns the handbooks and Ontario's child care licensing manual into ~800–1,200-character passages split by section heading, embedded with Gemini and stored for vector search.
 - **If Gemini is unavailable,** every AI feature falls back to a basic non-AI version.
 
-The six AI tools and their guardrails, the agent's rules and the ingestion steps are described in [docs/DETAILS.md](docs/DETAILS.md#where-ai-is-used).
+The eight AI tools and their guardrails, the agent's rules and the ingestion steps are described in [docs/DETAILS.md](docs/DETAILS.md#where-ai-is-used).
 
 ## Prepare with AI
 
@@ -43,8 +48,8 @@ Prepare with AI fills in an application from the family profile, checks the pare
 
 There are two flows with the same guardrails (`src/lib/prepareApplication.ts`) and the same result:
 
-- **Custom (the default):** one Gemini call in `server.ts`.
-- **LangGraph:** a graph in `server/prepareGraph/`, chosen with `PREPARE_FLOW=langgraph` (needs MongoDB).
+- **LangGraph (live):** a graph in `server/prepareGraph/`, chosen with `PREPARE_FLOW=langgraph` (needs MongoDB).
+- **Custom:** one Gemini call in `server.ts`; used when `PREPARE_FLOW` is unset.
 
 ```mermaid
 flowchart LR
@@ -100,7 +105,7 @@ The main fix was moving guardrails out of the prompt and into server code.
 
 A separate red-team check (`eval/redteam.json`: prompt injection, another family's data, predictions, medical and legal advice, abusive messages) handled **8 of 10** cases safely (was 6/10). The parent's own application line is now only added to questions about their own queue place, so the prompt-injection and other-family cases return the exact refusal. The 2 remaining failures (spot and position predictions) also return the exact refusal, but from the model rather than the server's rule-based check (see Next steps).
 
-**Testing:** about 200 unit tests (`npm test`: ranking, search parsing, application preparation, storage and access rules, the MCP server, plus an API integration test against a temporary MongoDB database) and a Playwright end-to-end journey at desktop (1440 px) and phone (390 px) widths (`npm run journey`).
+**Testing:** 294 tests (`npm test`: ranking, search parsing, application preparation and the Prepare graph, storage and access rules, Ask CareQ's two orchestrators, both MCP servers, plus an API integration test against a temporary MongoDB database) and a Playwright end-to-end journey at desktop (1440 px) and phone (390 px) widths (`npm run journey`).
 
 ## Responsible AI rules
 
@@ -111,11 +116,11 @@ A separate red-team check (`eval/redteam.json`: prompt injection, another family
 
 ## Tech stack
 
-React 19 · Vite · Tailwind CSS 4 · Express · Google Gemini API (`@google/genai`) · MongoDB Atlas Vector Search · Model Context Protocol (`@modelcontextprotocol/sdk`) · Playwright · Leaflet + OpenStreetMap
+React 19 · Vite · Tailwind CSS 4 · Express · Google Gemini API (`@google/genai`) · LangGraph.js (`@langchain/langgraph`) with the MongoDB checkpointer (`@langchain/langgraph-checkpoint-mongodb`) · MongoDB Atlas Vector Search · Model Context Protocol (`@modelcontextprotocol/sdk`) · Playwright · Leaflet + OpenStreetMap
 
 ## Getting started
 
-Requirements: Node.js 18 or later and a MongoDB Atlas cluster (free tier is fine), or run without a database in local mode.
+Requirements: Node.js 20.19 or later on 20.x, or 22.12 or later, and a MongoDB Atlas cluster (free tier is fine), or run without a database in local mode.
 
 ```bash
 git clone https://github.com/nashira26/CareQ.git
@@ -170,7 +175,7 @@ A second, separate MCP server is for the maintainer: read-only tools for health,
 ## Project structure
 
 - `server.ts`: Express server, Gemini endpoints, health, production static serving
-- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP servers (`mcpServer.ts`; maintainer: `maintainerMcp.ts` over `adminSummary.ts`)
+- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askAgent.ts`: the shared rules and the hand-built loop the live app runs; `askGraph/`: the LangGraph version; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP servers (`mcpServer.ts`; maintainer: `maintainerMcp.ts` over `adminSummary.ts`)
 - `src/lib/service.ts`, `src/lib/access.ts`: everything users can do and who may do it (shared by the server and local mode)
 - `src/lib/rankCentres.ts`: centre search ranking
 - `src/components/ParentView/`, `src/components/CentreView/`: the two portals

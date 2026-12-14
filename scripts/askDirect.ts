@@ -4,8 +4,8 @@
  * retriever (buildRetrieverDeps), the same parent lookup (parentApplicationsLookup), the same models
  * (modelsFor('ask-careq')), the same 15 s budget, and no answer cache (the cache lives in the route).
  *
- *   current   -> the hand-built loop, as the route with ASK_AGENT=custom
- *   langgraph -> server/askGraph/, as the route with ASK_AGENT=langgraph (the default)
+ *   current   -> the hand-built loop, as the route with ASK_AGENT=custom (the default)
+ *   langgraph -> server/askGraph/, as the route with ASK_AGENT=langgraph
  */
 import path from 'node:path';
 import { MongoClient, type Db } from 'mongodb';

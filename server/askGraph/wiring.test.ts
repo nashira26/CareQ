@@ -13,22 +13,22 @@ globalThis.fetch = (async (input: unknown) => {
   throw new Error(`network call in a unit test: ${String((input as { url?: string })?.url ?? input)}`);
 }) as typeof fetch;
 
-test('ASK_AGENT: langgraph by default, custom when asked, an unknown value falls back to langgraph', async () => {
+test('ASK_AGENT: custom by default, langgraph when asked, an unknown value falls back to custom', async () => {
   const { askAgentName } = await import('../askWiring');
-  assert.equal(askAgentName(undefined), 'langgraph');
-  assert.equal(askAgentName(''), 'langgraph');
-  assert.equal(askAgentName('langgraph'), 'langgraph');
+  assert.equal(askAgentName(undefined), 'custom');
+  assert.equal(askAgentName(''), 'custom');
   assert.equal(askAgentName('custom'), 'custom');
-  assert.equal(askAgentName(' Custom '), 'custom');
+  assert.equal(askAgentName('langgraph'), 'langgraph');
+  assert.equal(askAgentName(' LangGraph '), 'langgraph');
   const warn = console.warn;
   const lines: string[] = [];
   console.warn = (...a: unknown[]) => void lines.push(a.join(' '));
   try {
-    assert.equal(askAgentName('langchain'), 'langgraph');
+    assert.equal(askAgentName('langchain'), 'custom');
   } finally {
     console.warn = warn;
   }
-  assert.match(lines[0], /unknown ASK_AGENT="langchain"; using langgraph/);
+  assert.match(lines[0], /unknown ASK_AGENT="langchain"; using custom/);
 });
 
 test('LangSmith tracing is forced off once the graph is loaded', async () => {

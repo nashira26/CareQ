@@ -91,17 +91,17 @@ export function createAskModel(primary: string, backup: string, callModel: CallM
 }
 
 /**
- * Which orchestrator runs Ask CareQ: ASK_AGENT=langgraph (default, server/askGraph/) or custom (the
- * hand-built loop, runAskAgent). Both share the retrieval, rule checks, quote check and fallback.
+ * Which orchestrator runs Ask CareQ: ASK_AGENT=custom (default, the hand-built loop, runAskAgent) or
+ * langgraph (server/askGraph/). Both share the retrieval, rule checks, quote check and fallback.
  * An unknown value is logged and ignored, so a typo can't stop the server.
  */
 export type AskAgentName = 'langgraph' | 'custom';
 export function askAgentName(value = process.env.ASK_AGENT): AskAgentName {
   const v = value?.trim().toLowerCase();
-  if (!v || v === 'langgraph') return 'langgraph';
-  if (v === 'custom') return 'custom';
-  console.warn(`[ask-careq] unknown ASK_AGENT="${value}"; using langgraph (valid: langgraph, custom)`);
-  return 'langgraph';
+  if (!v || v === 'custom') return 'custom';
+  if (v === 'langgraph') return 'langgraph';
+  console.warn(`[ask-careq] unknown ASK_AGENT="${value}"; using custom (valid: custom, langgraph)`);
+  return 'custom';
 }
 
 /** One question to one agent; getApplications is built by the caller (only for a signed-in parent on a centre page). */

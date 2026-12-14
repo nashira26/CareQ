@@ -1,5 +1,5 @@
 /**
- * Ask CareQ as a LangGraph graph: the default orchestrator (ASK_AGENT=langgraph, see server/askWiring.ts):
+ * Ask CareQ as a LangGraph graph (ASK_AGENT=langgraph; the default is the hand-built loop, see server/askWiring.ts):
  *
  *   START -> classify --(result: refusal or own application)--> END
  *                     \--(null)--> agent --(tool calls, under the cap of 2)--> tools --> agent
