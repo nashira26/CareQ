@@ -262,11 +262,13 @@ export function isFirstPerson(note: string, parentFirstName: string): boolean {
 
 const FORBIDDEN_NOTE = /\b(priority|prioriti[sz]e|other famil|rank|ranking|queue position|waitlist position|jump)\b/i;
 
-/** Applies every guardrail to model output; anything invalid falls back to the rules. */
-export function finalizePrepared(input: PrepareInput, raw: unknown): PrepareResult {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+/**
+ * The checklist from the model's proposals, with every guardrail: exactly the input requirements, in
+ * order; settled items and conditions from the rules; "ready" only with a real uploaded document.
+ */
+export function finalizeChecklist(input: PrepareInput, rawChecklist: unknown): ChecklistItem[] {
   const rules = prepareFallback(input);
-  const modelItems: any[] = Array.isArray(r.checklist) ? r.checklist : [];
+  const modelItems: any[] = Array.isArray(rawChecklist) ? rawChecklist : [];
   const uploaded = new Map(input.documents.map((d) => [d.fileName.toLowerCase(), d.fileName]));
 
   const checklist: ChecklistItem[] = input.requirements.map(({ requirement, sourceSentence }, i) => {
@@ -288,8 +290,11 @@ export function finalizePrepared(input: PrepareInput, raw: unknown): PrepareResu
     }
     return { requirement, sourceSentence, status, setBy: 'ai' };
   });
+  return withCitations(input, checklist);
+}
 
-  // Fields: profile fields from code + extra labels from the model, always "parent to provide"
+/** Fields: profile fields from code + extra labels from the model, always "parent to provide". */
+export function finalizeFields(input: PrepareInput, rawFields: unknown): PreparedField[] {
   const fields = profileFields(input);
   // Requirements are documents in the checklist, not fields to type in (compared loosely:
   // "Family information and schedule" == "Family Information & Schedule Sheet")
@@ -302,18 +307,28 @@ export function finalizePrepared(input: PrepareInput, raw: unknown): PrepareResu
       .replace(/\s+/g, ' ')
       .trim();
   const seen = new Set([...fields.map((f) => fieldKey(f.label)), ...input.requirements.map((q) => fieldKey(q.requirement))]);
-  for (const f of Array.isArray(r.fields) ? r.fields : []) {
+  for (const f of Array.isArray(rawFields) ? rawFields : []) {
     const label = clip(f?.label, 60);
     if (!label || seen.has(fieldKey(label)) || /^(child|age|care type|start|preferred start)/i.test(label)) continue;
     seen.add(fieldKey(label));
     fields.push({ label, value: '', source: 'parent to provide' });
     if (fields.length >= 12) break;
   }
+  return fields;
+}
 
-  const note = clip(r.noteToCentre, 1200);
-  const noteToCentre = note && !FORBIDDEN_NOTE.test(note) && isFirstPerson(note, input.parentFirstName) ? wordCap(note, 80) : rules.noteToCentre;
+/** The note: first person, no forbidden words, max 80 words; otherwise the template. */
+export function finalizeNote(input: PrepareInput, rawNote: unknown): string {
+  const note = clip(rawNote, 1200);
+  return note && !FORBIDDEN_NOTE.test(note) && isFirstPerson(note, input.parentFirstName) ? wordCap(note, 80) : templateNote(input);
+}
 
-  return { fields, checklist: withCitations(input, checklist), missingItems: computeMissingItems(fields, checklist), noteToCentre };
+/** Applies every guardrail to model output; anything invalid falls back to the rules. */
+export function finalizePrepared(input: PrepareInput, raw: unknown): PrepareResult {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const checklist = finalizeChecklist(input, r.checklist);
+  const fields = finalizeFields(input, r.fields);
+  return { fields, checklist, missingItems: computeMissingItems(fields, checklist), noteToCentre: finalizeNote(input, r.noteToCentre) };
 }
 
 // ---------- Re-running never overwrites what the parent changed ----------
