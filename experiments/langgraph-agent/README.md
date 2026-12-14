@@ -1,6 +1,6 @@
 # LangGraph Ask CareQ (experiment)
 
-> **In the app:** Ask CareQ runs the hand-built loop (`ASK_AGENT=custom`, the default). The LangGraph version lives in [`server/askGraph/`](../../server/askGraph/) and can be selected with `ASK_AGENT=langgraph`; its parity tests run with `npm test`. Both gave the same accuracy in the comparison below, and LangGraph is slower on Render's free tier. Prepare with AI runs on LangGraph (`PREPARE_FLOW=langgraph`, `server/prepareGraph/`).
+> **In the app:** Ask CareQ runs the hand-built loop (`ASK_AGENT=custom`, the default). The LangGraph version lives in [`server/askGraph/`](../../server/askGraph/) and can be selected with `ASK_AGENT=langgraph`; its parity tests run with `npm test`. Both gave the same accuracy in the comparison below, and LangGraph timed out more often in our tests on Render's free tier. Prepare with AI runs on LangGraph (`PREPARE_FLOW=langgraph`, `server/prepareGraph/`).
 
 Ask CareQ's agent loop, rebuilt in [LangGraph.js](https://langchain-ai.github.io/langgraphjs/) and compared with the hand-built loop the app uses. Both versions reuse the same CareQ code for everything that matters: the document search, the queue and prediction rule checks, the quote check that drops any sentence whose quote isn't word for word in the handbook, and the no-AI fallback. Only the loop around them differs.
 
