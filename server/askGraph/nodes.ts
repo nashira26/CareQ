@@ -92,11 +92,36 @@ export const MAX_TURNS = MAX_TOOL_CALLS + 2;
  * timer: @langchain/google-genai 2.3.8 accepts an abort signal but does not stop the request with it
  * (a 300 ms signal let a call run 35.7 s on 2026-12-08).
  */
-const callTurn = (slot: ModelSlot, toolChoice: 'auto' | 'none', messages: BaseMessage[], timeoutMs: number, deadline: number) =>
-  before(
-    slot.chat.bindTools(TOOLS, { tool_choice: toolChoice }).invoke([new SystemMessage(SYSTEM_INSTRUCTION), ...messages], { signal: AbortSignal.timeout(Math.max(1, timeoutMs)) }),
-    Math.min(Date.now() + timeoutMs, deadline)
+const callTurn = (slot: ModelSlot, toolChoice: 'auto' | 'none', messages: BaseMessage[], timeoutMs: number, deadline: number) => {
+  const started = Date.now();
+  const others = inFlight++;
+  let timedOut = false;
+  const call = slot.chat.bindTools(TOOLS, { tool_choice: toolChoice }).invoke([new SystemMessage(SYSTEM_INSTRUCTION), ...messages], { signal: AbortSignal.timeout(Math.max(1, timeoutMs)) });
+  // The request itself, even after its turn has given up on it: a slow call finishes late, a stuck one never does
+  call.then(() => 'ok', callOutcome).then((outcome) => {
+    inFlight--;
+    if (timedOut) console.log(`[ask-graph] ${slot.name} tools ${toolChoice}: finished late: ${outcome} ${Date.now() - started}ms after it started`);
+  });
+  return before(call, Math.min(Date.now() + timeoutMs, deadline)).then(
+    (reply) => {
+      console.log(`[ask-graph] ${slot.name} tools ${toolChoice}: ok in ${Date.now() - started}ms (other calls in flight: ${others})`);
+      return reply;
+    },
+    (err) => {
+      timedOut = err instanceof GraphTimeout;
+      console.log(`[ask-graph] ${slot.name} tools ${toolChoice}: ${callOutcome(err)} after ${Date.now() - started}ms (other calls in flight: ${others})`);
+      throw err;
+    }
   );
+};
+
+/** Model requests started and not yet finished, across all questions (a timed-out request keeps running). */
+let inFlight = 0;
+const callOutcome = (err: unknown): string => {
+  const status = (err as { status?: unknown })?.status;
+  if (err instanceof GraphTimeout) return 'timeout';
+  return status ? `HTTP ${status}` : `error (${String((err as Error)?.message ?? err).slice(0, 80)})`;
+};
 
 /**
  * One Gemini turn. Gemini decides: call search_documents, call get_my_application, or answer.
