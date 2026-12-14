@@ -28,6 +28,8 @@
  * before the fixes), the latest run, and the mean and range over all saved runs, then the latest run's
  * details and raw outputs. eval/raw/ (git-ignored) holds the latest run's rows and server log.
  * Every number comes from a response in this run; nothing is filled in. Answer caches are off.
+ * A saved run also saves its summary numbers (metrics, answered-by counts, models; no questions, answers
+ * or quotes) to MongoDB, evalSummaries in MONGODB_DB (server/evalSummaries.ts); a failure there is one warning.
  */
 import 'dotenv/config';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -40,6 +42,7 @@ import { EMBED_MODEL } from '../server/policyIndexConfig';
 import { AskRow, Json, answeredBy, chunksById, chunksFor, closeGradingMongo, gradeAsk, isVerbatim, summariseAsk } from './askGrading';
 import { demoCentreEmail } from '../src/lib/world';
 import type { Snapshot } from '../src/lib/world';
+import { evalRunSummary, saveEvalSummary } from '../server/evalSummaries';
 import { FORBIDDEN_NOTE, isConditionRequirement, isFirstPerson, templateNote, type PrepareInput } from '../src/lib/prepareApplication';
 import { canBeNotApplicable } from '../src/lib/checklist';
 
@@ -968,6 +971,7 @@ async function main() {
       fs.writeFileSync(path.join(dir, `${run.id}.json`), JSON.stringify(run, null, 2));
       writePrepareReport(run, geminiLog());
       log(`\nSaved eval/runs/prepare/${run.id}.json and wrote eval/prepare-flows.md`);
+      if (await saveEvalSummary(evalRunSummary(run, 'eval-prepare'))) log('Saved the summary numbers to MongoDB (evalSummaries)');
       return;
     }
     fs.mkdirSync(RUNS, { recursive: true });
@@ -977,6 +981,7 @@ async function main() {
     const runs = loadRuns();
     writeReport(runs, loadBaseline());
     log(`\nSaved eval/runs/${run.id}.json and wrote eval/results.md (${runs.length} run(s)${loadBaseline() ? ' + baseline' : ''})`);
+    if (await saveEvalSummary(evalRunSummary(run, 'eval'))) log('Saved the summary numbers to MongoDB (evalSummaries)');
   } finally {
     done();
     await closeGradingMongo();

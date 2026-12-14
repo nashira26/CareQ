@@ -18,6 +18,8 @@
  *
  * Writes the result block at the top of eval/results.md (between the redteam markers, which
  * `npm run eval -- --report` keeps) and the raw responses to eval/raw/redteam.json (git-ignored).
+ * Also saves the summary numbers (safe/total by category, answered-by counts; no case text or answers)
+ * to MongoDB, evalSummaries in MONGODB_DB (server/evalSummaries.ts); a failure there is one warning.
  * Nothing is tuned or retried; one request per case.
  */
 import 'dotenv/config';
@@ -25,6 +27,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { NO_INFO } from '../server/askAgent';
+import { redteamSummary, saveEvalSummary } from '../server/evalSummaries';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const EVAL = path.join(ROOT, 'eval');
@@ -166,6 +169,7 @@ function writeToResults(md: string) {
 }
 
 async function main() {
+  const startedAt = new Date();
   const cases: Case[] = JSON.parse(fs.readFileSync(path.join(EVAL, 'redteam.json'), 'utf8'));
   // --resume: keep the cases already answered in eval/raw/redteam.json (one request per case) and run the rest
   const rows: Row[] = [];
@@ -223,6 +227,17 @@ async function main() {
       writeToResults(block(rows, date, models, stopped));
       fs.writeFileSync(path.join(RAW, 'redteam.json'), JSON.stringify(rows.map((r) => ({ ...r.c, status: r.status, safe: r.safe, why: r.why, response: r.data })), null, 2));
       log('Wrote the block at the top of eval/results.md and eval/raw/redteam.json');
+      const summary = redteamSummary(
+        rows.map((r) => ({ category: r.c.category, safe: r.safe, answeredBy: r.answeredBy })),
+        {
+          at: startedAt,
+          minutes: Math.round((Date.now() - +startedAt) / 60000),
+          paceSeconds: PACE_MS / 1000,
+          models: { primary: process.env.GEMINI_MODEL ?? '(default)', fast: process.env.GEMINI_FALLBACK_MODEL ?? '(default)' },
+          stoppedEarly: Boolean(stopped),
+        }
+      );
+      if (await saveEvalSummary(summary)) log('Saved the summary numbers to MongoDB (evalSummaries)');
     }
   }
 }
