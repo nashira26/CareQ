@@ -20,7 +20,8 @@
     "eval:redteam": "tsx scripts/eval-redteam.ts",
     "eval": "tsx scripts/eval.ts",
     "journey": "tsx scripts/journey.ts",
-    "mcp": "tsx scripts/mcp.ts"
+    "mcp": "tsx scripts/mcp.ts",
+    "mcp:maintainer": "tsx scripts/maintainer-mcp.ts"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

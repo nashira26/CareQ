@@ -165,16 +165,18 @@ npx @modelcontextprotocol/inspector npx tsx scripts/mcp.ts # try it in the MCP I
 
 The Claude Desktop configuration is in [docs/DETAILS.md](docs/DETAILS.md#connecting-the-mcp-server-to-claude-desktop).
 
+A second, separate MCP server is for the maintainer: read-only tools for health, fallback counts, the latest eval summaries and policy-index coverage (`npm run mcp:maintainer`, using a read-only MongoDB user). Setup: [docs/maintainer-mcp.md](docs/maintainer-mcp.md).
+
 ## Project structure
 
 - `server.ts`: Express server, Gemini endpoints, health, production static serving
-- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP server (`mcpServer.ts`)
+- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askGraph/`: the LangGraph orchestrator; `askAgent.ts`: the shared rules and the hand-built loop; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP servers (`mcpServer.ts`; maintainer: `maintainerMcp.ts` over `adminSummary.ts`)
 - `src/lib/service.ts`, `src/lib/access.ts`: everything users can do and who may do it (shared by the server and local mode)
 - `src/lib/rankCentres.ts`: centre search ranking
 - `src/components/ParentView/`, `src/components/CentreView/`: the two portals
 - `src/data/`: demo centres, applications, messages, help content and the Ontario open data
 - `eval/`: evaluation sets, red-team cases and results
-- `scripts/`: seed, reset, data import, index build, MCP entry point
+- `scripts/`: seed, reset, data import, index build, MCP entry points
 
 ## Next steps
 
