@@ -82,10 +82,13 @@ async function startServer() {
   // /api/config tells the browser which one is active, so the Apply tab shows the matching buttons.
   const PREPARE_FLOW_REQUESTED = prepareFlowName();
   const PREPARE_FLOW = PREPARE_FLOW_REQUESTED === 'langgraph' && DATA_MODE === 'mongo' ? 'langgraph' : 'custom';
+  // ASK_AGENT: langgraph (default, server/askGraph/) or custom (the hand-built loop in server/askAgent.ts)
+  const ASK_AGENT = askAgentName();
 
   const modeInfo = () => ({ dataMode: DATA_MODE, dataModeReason: DATA_MODE_REASON, mongo: DATA_MODE === 'mongo' ? mongo.status : 'not used' });
   app.get('/api/config', (_req, res) => {
-    res.json({ ...modeInfo(), resetAvailable: DATA_MODE === 'mongo' && ALLOW_RESET && Boolean(RESET_TOKEN), prepareFlow: PREPARE_FLOW });
+    // prepareFlow: the Apply tab's buttons; askFlow: for the maintainer health check (the app ignores it)
+    res.json({ ...modeInfo(), resetAvailable: DATA_MODE === 'mongo' && ALLOW_RESET && Boolean(RESET_TOKEN), prepareFlow: PREPARE_FLOW, askFlow: ASK_AGENT });
   });
   app.get('/api/mode', (_req, res) => {
     res.json(modeInfo());
@@ -875,8 +878,7 @@ If it is respectful, calm, neutral, professional, or standard:
   });
 
   // API 5: Ask CareQ, an agent with two tools (search_documents, get_my_application). The orchestrator is
-  // ASK_AGENT: langgraph (default, server/askGraph/) or custom (the hand-built loop in server/askAgent.ts)
-  const ASK_AGENT = askAgentName();
+  // ASK_AGENT (decided at the top of startServer)
   console.log(`[ask-careq] orchestrator: ${ASK_AGENT}`);
   const askCache = new AskCache();
   let retrieverDeps: { db: unknown; deps: RetrieverDeps } | null = null;

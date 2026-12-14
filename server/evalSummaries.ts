@@ -115,6 +115,38 @@ export function redteamSummary(
   };
 }
 
+const KINDS: readonly EvalKind[] = ['eval', 'eval-prepare', 'redteam'];
+
+/**
+ * A stored summary read back (server/adminSummary.ts), through the same filters again: only the known
+ * fields, labels and finite numbers. null if it isn't a summary at all.
+ */
+export function sanitizeEvalSummary(doc: unknown): EvalSummary | null {
+  const d = (doc ?? {}) as Record<string, unknown>;
+  const kind = KINDS.find((k) => k === d.kind);
+  const at = d.at instanceof Date ? d.at : typeof d.at === 'string' ? new Date(d.at) : null;
+  if (!kind || !at || Number.isNaN(+at)) return null;
+  const out: EvalSummary = {
+    kind,
+    runId: runIdOf(d.runId, at),
+    at,
+    minutes: numberOrNull(d.minutes),
+    paceSeconds: numberOrNull(d.paceSeconds),
+    models: modelInfo(d.models),
+    metrics: numbers(d.metrics),
+    answeredBy: numbers(d.answeredBy),
+  };
+  if (kind === 'redteam') {
+    const byCategory: Record<string, { safe: number; total: number }> = {};
+    if (d.byCategory && typeof d.byCategory === 'object')
+      for (const [k, v] of Object.entries(d.byCategory as Record<string, { safe?: unknown; total?: unknown }>))
+        if (isLabel(k) && isNumber(v?.safe) && isNumber(v?.total)) byCategory[k] = { safe: v.safe, total: v.total };
+    out.byCategory = byCategory;
+    out.stoppedEarly = d.stoppedEarly === true;
+  }
+  return out;
+}
+
 type Inserter = { insertOne(doc: EvalSummary): Promise<unknown> };
 type Connection = { collection(name: string): Inserter; close(): Promise<void> };
 
