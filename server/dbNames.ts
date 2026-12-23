@@ -8,7 +8,7 @@
  *
  * Locally: MONGODB_DB=careq_local, MONGODB_POLICY_DB=careq_dev, so local work never changes the live
  * demo's data but searches the same handbooks. The server only reads a policy database that isn't its
- * own (uploads and new query embeddings stay in MONGODB_DB / memory). On Render both are careq_dev.
+ * own (uploads and new query embeddings stay in MONGODB_DB / memory). On Cloud Run both are careq_dev.
  */
 import { POLICY_CHUNKS, QUERY_EMBEDDINGS } from './policyIndexConfig';
 
