@@ -72,7 +72,7 @@ async function startServer() {
   const port = process.env.PORT || 3000;
 
   app.use(express.json({ limit: '10mb' }));
-  // Render (and most hosts) terminate HTTPS at a proxy: needed for secure cookies and client IPs
+  // Cloud Run (and most hosts) terminate HTTPS at a proxy: needed for secure cookies and client IPs
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
@@ -101,7 +101,7 @@ async function startServer() {
     res.json({ licenceVerified: verifyLicence({ licenceNumber: s(b.licenceNumber, 20), postalCode: s(b.postalCode, 10), name: s(b.name, 120) }) ?? null });
   });
 
-  // Health for Render: MongoDB reachable (mongo mode) and a Gemini key configured (never the key itself)
+  // Health for the live app: MongoDB reachable (mongo mode) and a Gemini key configured (never the key itself)
   app.get('/api/health', async (_req, res) => {
     const mongoUp = DATA_MODE === 'mongo' ? await pingMongo() : null;
     const geminiKeyConfigured = Boolean(process.env.GEMINI_API_KEY);

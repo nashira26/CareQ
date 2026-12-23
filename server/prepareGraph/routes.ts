@@ -89,7 +89,7 @@ const statusOf = (err: unknown) => {
 };
 
 export function prepareGraphHandlers(deps: PrepareFlowDeps) {
-  /** Runs in progress in this server (Render runs one instance): a second request for the same run gets 409. */
+  /** Runs in progress in this server (Cloud Run is set to one instance): a second request for the same run gets 409. */
   const busy = new Set<string>();
   const unavailable = (res: Response) => res.status(503).json({ error: 'The database is not available right now. Please try again.' });
   const forget = (threadId: string) => deps.saver.deleteThread(threadId).catch(() => console.warn('[prepare-graph] could not delete a finished run'));

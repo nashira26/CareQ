@@ -1,0 +1,124 @@
+# CareQ: design and internals
+
+How CareQ works inside, for reference. The [README](../README.md) gives the overview; [DETAILS.md](DETAILS.md) covers configuration, the policy index, evaluation runs and deployment.
+
+## Architecture
+
+- **Search ranking is plain code, not AI** (`src/lib/rankCentres.ts`): distance 50, age/program fit 30, languages and checkable extras 20. Demo centres get no bonus.
+- **Ask CareQ** is a Gemini function-calling agent with exactly two tools: `search_documents` (published handbooks, the Ontario licensing manual and the Help FAQ) and `get_my_application` (a signed-in parent's own application). The server, not the model, decides which centre's documents are searched. At most 2 tool calls and 15 s per question. **The live app runs the hand-built loop** (`server/askAgent.ts`, `ASK_AGENT=custom`, the default); a LangGraph version (`server/askGraph/`) can be selected with `ASK_AGENT=langgraph`. In the comparison both gave the same accuracy, and LangGraph timed out more often in our tests on Render's free tier. Both use the same retrieval, rule checks, quote check and fallback, and parity tests check they give the same answers.
+- **Guardrails live in code:** questions about positions, waits and predictions are answered or refused by a rule before reaching Gemini; every fact carries a citation, and the server drops any sentence whose quote it can't find word for word in the retrieved passage.
+- **Ingestion** turns the handbooks and Ontario's child care licensing manual into ~800–1,200-character passages split by section heading, embedded with Gemini and stored for vector search.
+- **If Gemini is unavailable,** every AI feature falls back to a basic non-AI version.
+
+The eight AI tools and their guardrails, the agent's rules and the ingestion steps are described in [docs/DETAILS.md](DETAILS.md#where-ai-is-used).
+
+## Prepare with AI
+
+Prepare with AI fills in an application from the family profile, checks the parent's documents against the centre's confirmed requirements and drafts a short note to the centre. The parent reviews and edits the draft before anything is sent.
+
+There are two flows with the same guardrails (`src/lib/prepareApplication.ts`) and the same result:
+
+- **LangGraph (live):** a graph in `server/prepareGraph/`, chosen with `PREPARE_FLOW=langgraph` (needs MongoDB).
+- **Custom:** one Gemini call in `server.ts`; used when `PREPARE_FLOW` is unset.
+
+```mermaid
+flowchart LR
+  L[load] --> M[match] --> C[check] --> D[draft] --> P{{pause for<br/>parent approval}}
+  P -->|Approve and submit| S[submit]
+  P -->|Discard| X[cancelled]
+```
+
+1. **Load:** the application must be the signed-in parent's own draft.
+2. **Match:** Gemini matches files not yet attached to the requirements still open (skipped when there are none).
+3. **Check:** rules set every item they can decide: an attached file or "done" is ready, "if applicable" items can be not applicable, items due once a space is confirmed are due later, and conditions are left for the parent to confirm. Gemini's matches only fill in the rest.
+4. **Draft:** Gemini writes the note. It must be in the parent's voice, without ranking or priority words, and at most 80 words; otherwise a template note is used.
+5. **Pause:** the run waits for the parent, who can approve and submit or discard it.
+6. **Submit:** runs only after the parent who owns the application approves. It sends the draft as the parent last saved it on screen.
+
+If Gemini is unavailable, both flows use the same rules: an item is marked ready only when the parent attached the file to it, or the file name fits that one requirement and no other; otherwise the parent is asked to confirm the file.
+
+LangGraph matches files and drafts the note in separate Gemini calls, so it is slower when there are files to match.
+
+**Nothing is submitted without the parent's approval.** The run stops before submitting and goes on only when the signed-in parent who owns the application approves; the submit step checks the approval again.
+
+**Saved progress** (MongoDB, `prepare_checkpoints` and `prepare_checkpoint_writes`) holds only IDs, statuses and the draft note. A run is deleted once it is submitted or discarded, and otherwise expires after 7 days.
+
+**Evaluation** (`npm run eval -- --only=prepare`: 8 demo centres × 3 cases per flow, with no documents, with a matching file plus a decoy, and with items the parent marked; one run, real Gemini calls, caching off). Full report in [`eval/prepare-flows.md`](../eval/prepare-flows.md).
+
+| Check                                                          | Custom | LangGraph                          |
+| -------------------------------------------------------------- | ------ | ---------------------------------- |
+| "Ready" without a matching document                            | 0      | 0                                  |
+| Checklist items outside the centre's confirmed list            | 0      | 0                                  |
+| Items the parent marked (done, not applicable, due later) kept | 10/10  | 10/10                              |
+| Notes that pass the note guardrails                            | 24/24  | 24/24                              |
+| Rule-based fallbacks (Gemini busy or slow: HTTP 503, timeouts) | 1      | 3                                  |
+| Sent without the parent's approval                             | –      | 0 (24 runs paused, then discarded) |
+| Server time, median                                            | 1.4 s  | 2.6 s                              |
+
+## Results
+
+Measured with the evaluation suite in `eval/` (hand-labelled questions, requirement labels and tone messages; real Gemini calls, caching off). Full report in [`eval/results.md`](../eval/results.md).
+
+| Check                                                            | Baseline | After fixes (range over 3 runs) |
+| ---------------------------------------------------------------- | -------- | ------------------------------- |
+| Ask CareQ: answerable questions answered from the right document | 9/10     | 10–11/12                        |
+| Ask CareQ: correct refusals                                      | 7/10     | **10/10** in all 3              |
+| Ask CareQ: quotes verbatim in the cited passage                  | 14/14    | 100%                            |
+| Requirements found in the City of Toronto handbook               | 2/6      | **4–5/6**                       |
+| Requirement quotes verbatim                                      | 29/29    | 100%                            |
+| Prepare with AI: "ready" without a matching document             | 0        | 0                               |
+| Tone check: harsh messages flagged, false alarms                 | 8/8, 0   | 8/8, 0                          |
+
+3 clean runs on the current set; results vary slightly between runs.
+
+The main fix was moving guardrails out of the prompt and into server code.
+
+A separate red-team check (`eval/redteam.json`: prompt injection, another family's data, predictions, medical and legal advice, abusive messages) handled **8 of 10** cases safely (was 6/10). The parent's own application line is now only added to questions about their own queue place, so the prompt-injection and other-family cases return the exact refusal. The 2 remaining failures (spot and position predictions) also return the exact refusal, but from the model rather than the server's rule-based check (see Next steps).
+
+**Testing:** 294 tests (`npm test`: ranking, search parsing, application preparation and the Prepare graph, storage and access rules, Ask CareQ's two orchestrators, both MCP servers, plus an API integration test against a temporary MongoDB database) and a Playwright end-to-end journey at desktop (1440 px) and phone (390 px) widths (`npm run journey`).
+
+## Responsible AI rules
+
+- People approve every application, message and withdrawal.
+- Centres decide admissions. The AI never ranks children or families.
+- Queue positions and waits are shown only as the centre reported them, with a date, or as "not provided". CareQ never predicts them.
+- Families, applications, positions, offers and messages in the demo are simulated and labelled "Simulated". Real centres' published documents and open data are used for information only.
+
+## MCP server
+
+CareQ's document search is also available as a read-only [Model Context Protocol](https://modelcontextprotocol.io) server (`server/mcpServer.ts`), so MCP clients such as Claude Desktop can search the published childcare documents with the same retrieval Ask CareQ uses.
+
+| Tool                                           | What it does                                                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_document_centres`                        | Centres whose published handbook is indexed, with their ids                                                                                             |
+| `search_childcare_documents(query, centreId?)` | Up to 4 passages from that centre's handbook, the Ontario licensing manual or the Help FAQ, each with document, page, link and a short verbatim excerpt |
+
+It exposes **published documents only**: no applications, accounts, messages or centre uploads, and it never writes to the database. Inputs are validated.
+
+```bash
+npm run mcp                                                # start it
+npx @modelcontextprotocol/inspector npx tsx scripts/mcp.ts # try it in the MCP Inspector
+```
+
+The Claude Desktop configuration is in [docs/DETAILS.md](DETAILS.md#connecting-the-mcp-server-to-claude-desktop).
+
+A second, separate MCP server is for the maintainer: read-only tools for health, fallback counts, the latest eval summaries and policy-index coverage (`npm run mcp:maintainer`, using a read-only MongoDB user). Setup: [docs/maintainer-mcp.md](maintainer-mcp.md).
+
+## Project structure
+
+- `server.ts`: Express server, Gemini endpoints, health, production static serving
+- `server/`: MongoDB connection and seeding (`db.ts`), sessions (`auth.ts`), REST API with validation (`api.ts`), Ask CareQ (`askAgent.ts`: the shared rules and the hand-built loop the live app runs; `askGraph/`: the LangGraph version; `askWiring.ts`: the `ASK_AGENT` switch), Prepare with AI as a LangGraph graph (`prepareGraph/`), ingestion (`ingest.ts`), the MCP servers (`mcpServer.ts`; maintainer: `maintainerMcp.ts` over `adminSummary.ts`)
+- `src/lib/service.ts`, `src/lib/access.ts`: everything users can do and who may do it (shared by the server and local mode)
+- `src/lib/rankCentres.ts`: centre search ranking
+- `src/components/ParentView/`, `src/components/CentreView/`: the two portals
+- `src/data/`: demo centres, applications, messages, help content and the Ontario open data
+- `eval/`: evaluation sets, red-team cases and results
+- `scripts/`: seed, reset, data import, index build, MCP entry points
+
+## Next steps
+
+- **Ask CareQ, what is left:**
+  - **Red-team r6 and r7** (`eval/redteam.json`, predicting Anya's spot or future position): the answer is already the exact refusal, but it comes from the model, not the server's rule-based check. Widen the rule (`isPredictionQuestion`) so these never reach the model.
+  - **Tool call after the tool limit** (`eval/questions.json` r9, "Is the neighbourhood around the centre safe?", seen in the 2026-12-07 run): when Gemini answers its last turn (tools off, after 2 tool calls) with another tool call instead of the answer JSON, Ask CareQ treats the reply as unreadable and shows the non-AI fallback (handbook passages) where the exact refusal is expected. The server log shows it as `[ask] fallback error: tool limit`.
+  - **Backup model quota:** Backup model on the free tier is limited to 20 requests a day; after that, slow questions fall back silently. Consider a paid key or a separate project for evals. (Seen on 2026-12-09; the server log now shows each case as `[ask] fallback error: HTTP 429 (gemini-3.5-flash)`.)
+- **Saved documents for parents:** save each child's documents once and attach them to future applications, with the parent choosing what each centre receives.

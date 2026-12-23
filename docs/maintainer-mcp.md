@@ -22,15 +22,15 @@ A local, read-only MCP server for CareQ's maintainer, used from Claude Desktop. 
    - `read` on database `careq_local` (leave the collection empty)
 4. **Add User**.
 
-Leave **Network Access** as it is. IP access applies to the whole project, so narrowing it would also block Render. The protection here is the user's privileges: this user can only read those two databases.
+Leave **Network Access** as it is. IP access applies to the whole project, so narrowing it would also block Cloud Run, which has no fixed outbound IP address. The protection here is the user's privileges: this user can only read those two databases.
 
 Copy the connection string (Connect → Drivers) and put this user's name and password in it. Keep it out of the repo: it goes only into Claude Desktop's config below.
 
-Which database holds what (as CareQ is set up: locally `MONGODB_DB=careq_local`, `MONGODB_POLICY_DB=careq_dev`; on Render both `careq_dev`; check `MONGODB_DB` and `MONGODB_POLICY_DB` in Render's environment if unsure):
+Which database holds what (as CareQ is set up: locally `MONGODB_DB=careq_local`, `MONGODB_POLICY_DB=careq_dev`; on Cloud Run both `careq_dev`; check `MONGODB_DB` and `MONGODB_POLICY_DB` in the Cloud Run service's variables if unsure):
 
 | Setting | Database | Collection | Written by |
 | --- | --- | --- | --- |
-| `MAINTAINER_APP_DB` | `careq_dev` | `fallbackEvents` | the live server (Render) |
+| `MAINTAINER_APP_DB` | `careq_dev` | `fallbackEvents` | the live server (Cloud Run) |
 | `MAINTAINER_EVAL_DB` | `careq_local` | `evalSummaries` | `npm run eval` / `npm run eval:redteam` on your machine |
 | `MAINTAINER_POLICY_DB` | `careq_dev` | `policyChunks` | `npm run build:index` |
 
@@ -61,7 +61,7 @@ Claude Desktop → Settings → Developer → **Edit Config** opens `claude_desk
 ```
 
 - Replace `C:\\path\\to\\CareQ` with the repo's full path (double backslashes in JSON). Full paths, because Claude Desktop doesn't start the server from the repo folder. `C:\\Program Files\\nodejs\\node.exe` is Node's default location; `where node` shows yours.
-- Optional: add `"CAREQ_HEALTH_URL": "https://<your-app>.onrender.com"` to `env` to include the live app's public `/api/health` and `/api/config` in `get_health`. Off when not set.
+- Optional: add `"CAREQ_HEALTH_URL": "https://careq-485133966398.northamerica-northeast2.run.app"` to `env` to include the live app's public `/api/health` and `/api/config` in `get_health`. Off when not set.
 - `npm install` must have been run in the repo (the server uses its `node_modules`).
 
 This command was checked on Windows from outside the repo folder: it starts, speaks MCP over stdio, lists the four tools and answers them; with no settings it exits with a message naming what's missing; with the app's own (read-write) connection string it refuses to start.

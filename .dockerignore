@@ -5,3 +5,16 @@ dist
 playwright-report
 test-results
 *.log
+.env.*
+
+# Third-party handbooks and the licensing manual (never publish; the meta.json files stay in, the build needs them)
+data/policies/**/*.pdf
+data/policies/**/*.html
+data/provincial/**/*.pdf
+
+# Local-only data (the deployed app reads the policy index from MongoDB)
+data/index
+eval/raw
+design/*.png
+ontario_childcare.csv
+toronto_childcare.csv

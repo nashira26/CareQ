@@ -12,14 +12,15 @@ Back to the [README](../README.md).
 6. [Running the evaluation](#running-the-evaluation)
 7. [Resetting the demo](#resetting-the-demo)
 8. [Connecting the MCP server to Claude Desktop](#connecting-the-mcp-server-to-claude-desktop)
-9. [Deploying on Render](#deploying-on-render)
-10. [Tests](#tests)
+9. [Deploying on Google Cloud Run](#deploying-on-google-cloud-run)
+10. [Deploying on Render (alternative)](#deploying-on-render-alternative)
+11. [Tests](#tests)
 
 ## Configuration
 
 Every variable is listed and explained in `.env.example`.
 
-**Two databases.** `MONGODB_DB` holds the app data (accounts, children, centres, applications, waitlist updates, offers, messages, notifications, sessions, and a centre's own uploaded documents). `MONGODB_POLICY_DB` (default: `MONGODB_DB`) holds the published policy index: `policyChunks`, its vector index and the query-embedding cache. Locally, use `MONGODB_DB=careq_local` and `MONGODB_POLICY_DB=careq_dev`: your local work never changes the live demo's data, yet Ask CareQ searches the same handbooks. When the policy database isn't the app database, the server only reads it (uploads go to `careq_local`, new query embeddings stay in memory). The live demo on Render uses `careq_dev` for both. `GET /api/health` shows `"db"` (app data) and `"policyDb"`, so you can always tell local (`careq_local`) from live (`careq_dev`).
+**Two databases.** `MONGODB_DB` holds the app data (accounts, children, centres, applications, waitlist updates, offers, messages, notifications, sessions, and a centre's own uploaded documents). `MONGODB_POLICY_DB` (default: `MONGODB_DB`) holds the published policy index: `policyChunks`, its vector index and the query-embedding cache. Locally, use `MONGODB_DB=careq_local` and `MONGODB_POLICY_DB=careq_dev`: your local work never changes the live demo's data, yet Ask CareQ searches the same handbooks. When the policy database isn't the app database, the server only reads it (uploads go to `careq_local`, new query embeddings stay in memory). The live demo on Google Cloud Run uses `careq_dev` for both. `GET /api/health` shows `"db"` (app data) and `"policyDb"`, so you can always tell local (`careq_local`) from live (`careq_dev`).
 
 **Local mode.** Set `DATA_MODE=local`: each browser keeps its own demo data in localStorage (nothing is shared between devices). If `MONGODB_URI` is not set at all, the server starts in local mode by itself, logs why, and the app shows a small "Demo mode" notice. If `MONGODB_URI` is set but Atlas can't be reached, it stays in mongo mode, keeps retrying, and the app shows the offline banner. `GET /api/mode` (also in `/api/config` and `/api/health`) reports `dataMode`, `dataModeReason` and the MongoDB status. If the browser can't reach the server at all, the app opens an offline demo in that browser instead of failing ("Offline demo: saved in this browser only; AI features unavailable"); every AI button then uses its basic mode with a grey note, not an error.
 
@@ -119,8 +120,8 @@ What it does: extracts text (PDF with page numbers; HTML without menus, scripts 
 Resetting replaces the app data in `MONGODB_DB` with the original demo data and signs everyone out. It never touches the policy index. It needs **both** `ALLOW_RESET=true` on the server **and** the secret `RESET_TOKEN`:
 
 ```bash
-npm run reset                                  # local server (http://localhost:$PORT)
-npm run reset -- https://your-app.onrender.com # deployed demo, e.g. before presenting
+npm run reset           # local server (http://localhost:$PORT)
+npm run reset -- <URL>  # deployed demo, e.g. before presenting (live: https://careq-485133966398.northamerica-northeast2.run.app/)
 ```
 
 `npm run reset` sends `RESET_TOKEN` from your `.env` as the `X-Reset-Token` header. In the app, "Reset demo" is hidden from normal users: a seeded demo account sees "Admin reset", enters the token once (kept for that browser tab), and can then reset. In local mode, "Reset demo" clears that browser.
@@ -149,7 +150,57 @@ In Claude Desktop: Settings → Developer → Edit Config, add the following, th
 
 Then ask, for example: *"Using CareQ, what immunization records does Jesse Ketchum ask for?"*
 
-## Deploying on Render
+## Deploying on Google Cloud Run
+
+The live demo runs here: <https://careq-485133966398.northamerica-northeast2.run.app/>. You need a Google Cloud project with billing enabled and the `gcloud` CLI signed in. The commands below use Bash syntax (Cloud Shell, or Git Bash on Windows); replace `YOUR_PROJECT_ID` with your project ID.
+
+1. **The container.** Both files are in the repository root:
+   - `Dockerfile`: starts from `node:22-slim`, runs `npm ci` and `npm run build`, and starts the server with `npm start`. Cloud Run sets `PORT=8080`, which `server.ts` reads.
+   - `.dockerignore`: keeps `.env`, `node_modules`, `dist` and `.git` out of the image, so no keys are built into it.
+2. **MongoDB Atlas:** create a database user and copy the connection string. Under *Network Access*, allow `0.0.0.0/0`: Cloud Run has no fixed outbound IP address. Access is then protected only by the database user's password, so make it long and random.
+3. **Secrets.** Three values are kept in Secret Manager, never in the image or the repository:
+
+   | Secret | Read by the server as |
+   |---|---|
+   | `gemini-api-key` | `GEMINI_API_KEY` |
+   | `careq-mongodb-uri` | `MONGODB_URI` |
+   | `careq-reset-token` | `RESET_TOKEN` (put the same value in your local `.env`) |
+
+   Add each one like this (`printf` avoids a trailing newline, which would become part of the secret):
+
+   ```bash
+   printf '%s' 'YOUR_SECRET_VALUE' | gcloud secrets create gemini-api-key --data-file=-
+   ```
+
+   To change a value later, use `gcloud secrets versions add gemini-api-key --data-file=-` in the same way, then deploy again.
+4. **Service account.** The server runs as its own account, `careq-run`, whose only role is Secret Manager Secret Accessor:
+
+   ```bash
+   gcloud iam service-accounts create careq-run
+   gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
+     --member serviceAccount:careq-run@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+     --role roles/secretmanager.secretAccessor
+   ```
+
+5. **Deploy** from the repository root. This uploads the files in your current folder, so check out `main` first:
+
+   ```bash
+   gcloud run deploy careq --source . --region northamerica-northeast2 \
+     --service-account careq-run@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+     --allow-unauthenticated --memory 1Gi --min-instances 0 --max-instances 1 \
+     --set-env-vars NODE_ENV=production,DATA_MODE=mongo,MONGODB_DB=careq_dev,ASK_AGENT=custom,PREPARE_FLOW=langgraph,ALLOW_RESET=true \
+     --set-secrets GEMINI_API_KEY=gemini-api-key:latest,MONGODB_URI=careq-mongodb-uri:latest,RESET_TOKEN=careq-reset-token:latest
+   ```
+
+   - `--max-instances 1`: the rate limiter and the fallback counters are kept in memory, so they are only correct with a single instance. It also caps the cost.
+   - `--min-instances 0`: nothing runs while the app is idle, so the first request after a quiet period has a short cold start.
+   - `MONGODB_POLICY_DB` is left unset: the policy index is in the same database, `careq_dev`.
+6. **Check it.** Open `/api/health` (expect `"status":"ok"`) and `/api/config` (expect `"askFlow":"custom"` and `"prepareFlow":"langgraph"`).
+7. **Reset the demo data**, now and before presenting: `npm run reset -- <URL>`, with the URL that the deploy command printed.
+
+## Deploying on Render (alternative)
+
+The live demo now runs on Google Cloud Run, because Render's free tier started rejecting visitors. These steps are kept as an alternative.
 
 1. **MongoDB Atlas:** create a database user, and under *Network Access* allow Render to connect (for a hackathon demo, `0.0.0.0/0`). Copy the connection string.
 2. **New Web Service** on Render, connected to this repository, branch `main`:

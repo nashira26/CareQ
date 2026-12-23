@@ -1,5 +1,5 @@
 /**
- * Simple in-memory fixed-window rate limiter (per server process; fine for one Render instance).
+ * Simple in-memory fixed-window rate limiter (per server process; fine for one Cloud Run instance).
  */
 interface Bucket {
   count: number;
